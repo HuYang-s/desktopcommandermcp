@@ -316,14 +316,14 @@ async function testTerminationFailureIsReported() {
       else process.env[name] = value;
     }
   };
-  const stdoutWrite = process.stdout.write;
+  const stderrWrite = process.stderr.write;
   try {
     const started = await startProcess({ command: processTreeCommand(dir, 2), timeout_ms: 500 });
     shellPid = started.structuredContent?.pid;
     assert(shellPid > 0, `start_process should start the tree: ${started.content[0].text}`);
     await readTreePids(dir, 2, PROCESS_WAIT_MS);
 
-    // Make the tree-finding tool impossible to start, and collect what the server logs (to stdout, without a transport)
+    // Make the tree-finding tool impossible to start, and collect what the server logs (to stderr, without a transport)
     let expectedReason;
     if (process.platform === 'win32') {
       process.env.SystemRoot = path.join(dir, 'no-windows');
@@ -334,25 +334,25 @@ async function testTerminationFailureIsReported() {
       expectedReason = 'ps -A -o pid=,ppid=: spawn ps ENOENT';
     }
     const logged = [];
-    process.stdout.write = (chunk) => { logged.push(String(chunk)); return true; };
+    process.stderr.write = (chunk) => { logged.push(String(chunk)); return true; };
     let terminated;
     try {
       terminated = await forceTerminate({ pid: shellPid });
     } finally {
-      process.stdout.write = stdoutWrite;
+      process.stderr.write = stderrWrite;
       restoreEnv();
     }
 
     assert(terminated.isError, `force_terminate should report the failure: ${terminated.content[0].text}`);
     assert.strictEqual(terminated.content[0].text, `Error: Could not terminate every process of session ${shellPid}; some may still be running`);
-    // Each log entry is a JSON-RPC notification carrying the message in params.data
-    const messages = logged.join('').split('\n').filter(Boolean).map((line) => JSON.parse(line).params?.data);
+    // Without an MCP transport, logs are plain diagnostics on stderr.
+    const messages = logged.join('').split('\n').filter(Boolean).map((line) => line.replace(/^\[error\] /, ''));
     assert.deepStrictEqual(messages, [`Could not end every process of PID ${shellPid}: ${expectedReason}`],
       'The log should give the reason');
     assert.deepStrictEqual(await waitForExit([shellPid], PROCESS_WAIT_MS), [], `The shell ${shellPid} itself should still be killed`);
     console.log(`✓ Reported as an error, logged "${expectedReason}", and the shell was killed`);
   } finally {
-    process.stdout.write = stdoutWrite;
+    process.stderr.write = stderrWrite;
     restoreEnv();
     if (shellPid > 0) await forceTerminate({ pid: shellPid });
     cleanUpProcesses([shellPid, ...readWrittenPids(dir)], [dir]);

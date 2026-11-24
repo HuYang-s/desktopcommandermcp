@@ -1,5 +1,6 @@
 import fs from 'fs/promises';
 import path from 'path';
+import { randomUUID } from 'crypto';
 import { renameWithRetry } from './rename.js';
 import { logger } from './logger.js';
 
@@ -12,9 +13,9 @@ import { logger } from './logger.js';
  *   new name can reach the disk before the data, and a crash or power loss
  *   leaves the file empty or zero-filled (#697, #692). On macOS/Linux the
  *   folder is flushed after the rename, so the rename itself survives.
- * - Writes to the same file from this process run one after another, so the
- *   per-process temp name (`<file>.<pid>.tmp`) can't collide; the pid keeps
- *   separate processes off each other's temp file.
+ * - Writes to the same file from this process run one after another. Each
+ *   temporary file has a random name and is opened exclusively, so unrelated
+ *   files are never truncated or removed by a failed open.
  * - The swap goes through renameWithRetry, which rides out Windows' brief
  *   locks on files other processes have open.
  */
@@ -32,9 +33,10 @@ export interface AtomicWriteOptions {
 }
 
 async function writeThroughTempFile(filePath: string, data: string | Uint8Array, options: AtomicWriteOptions): Promise<void> {
-  const tempPath = `${filePath}.${process.pid}.tmp`;
+  const tempPath = `${filePath}.${randomUUID()}.tmp`;
+  // Only remove a temporary file after this invocation has created it.
+  const handle = await fs.open(tempPath, 'wx', options.mode ?? 0o600);
   try {
-    const handle = await fs.open(tempPath, 'w', options.mode);
     try {
       await handle.writeFile(data, { encoding: options.encoding ?? 'utf8' });
       await handle.sync();

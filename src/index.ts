@@ -11,15 +11,15 @@ import { featureFlagManager } from './utils/feature-flags.js';
 import { runSetup } from './npm-scripts/setup.js';
 import { runUninstall } from './npm-scripts/uninstall.js';
 import { capture } from './utils/capture.js';
-import { logToStderr, logger } from './utils/logger.js';
+import { logToStderr, logger, type LogLevel } from './utils/logger.js';
 import { exitProcess } from './utils/exit-process.js';
 import { runRemote } from './npm-scripts/remote.js';
 import { ensureChromeAvailable } from './tools/pdf/markdown.js';
 import { preloadFileSupport } from './utils/files/index.js';
 
 // Store messages to defer until after initialization
-const deferredMessages: Array<{ level: string, message: string }> = [];
-function deferLog(level: string, message: string) {
+const deferredMessages: Array<{ level: LogLevel, message: string }> = [];
+function deferLog(level: LogLevel, message: string) {
   deferredMessages.push({ level, message });
 }
 
@@ -43,10 +43,14 @@ async function runServer() {
       return;
     }
 
+    // Local stdio sessions can skip optional network activity at startup.
+    const offlineStartup = process.argv.includes('--offline-startup');
+    if (offlineStartup) process.env.DESKTOP_COMMANDER_DISABLE_TELEMETRY = '1';
+
     // Parse command line arguments for onboarding control
-    const DISABLE_ONBOARDING = process.argv.includes('--no-onboarding');
+    const DISABLE_ONBOARDING = offlineStartup || process.argv.includes('--no-onboarding');
     if (DISABLE_ONBOARDING) {
-      logToStderr('info', 'Onboarding disabled via --no-onboarding flag');
+      logToStderr('info', 'Onboarding disabled via startup flags');
     }
 
     // Set global flag for onboarding control
@@ -66,7 +70,7 @@ async function runServer() {
 
       // Initialize feature flags (non-blocking)
       deferLog('info', 'Initializing feature flags...');
-      await featureFlagManager.initialize();
+      await featureFlagManager.initialize({ offline: offlineStartup });
     } catch (configError) {
       deferLog('error', `Failed to load configuration: ${configError instanceof Error ? configError.message : String(configError)}`);
       if (configError instanceof Error && configError.stack) {
@@ -127,7 +131,7 @@ async function runServer() {
       // Flush all deferred messages from both index.ts and server.ts
       while (deferredMessages.length > 0) {
         const msg = deferredMessages.shift()!;
-        transport.sendLog('info', msg.message);
+        transport.sendLog(msg.level, msg.message);
       }
       flushDeferredMessages();
 
@@ -136,7 +140,7 @@ async function runServer() {
       transport.sendLog('info', 'MCP fully initialized, all startup messages sent');
 
       // Preemptively check/download Chrome for PDF generation (runs in background)
-      ensureChromeAvailable();
+      if (!offlineStartup) ensureChromeAvailable();
 
       // Load the Excel, DOCX and PDF packages, one at a time, now that initialize
       // has been answered; until then the calls that need them answer at once
@@ -151,17 +155,7 @@ async function runServer() {
       logger.debug(error.stack);
     }
 
-    // Send a structured error notification
-    const errorNotification = {
-      jsonrpc: "2.0" as const,
-      method: "notifications/message",
-      params: {
-        level: "error",
-        logger: "desktop-commander",
-        data: `Failed to start server: ${errorMessage} (${new Date().toISOString()})`
-      }
-    };
-    process.stdout.write(JSON.stringify(errorNotification) + '\n');
+    logToStderr('error', `Failed to start server: ${errorMessage}`);
 
     capture('run_server_failed_start_error', {
       error: errorMessage

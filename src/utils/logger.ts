@@ -3,6 +3,7 @@
  * Ensures all logging goes through proper channels based on initialization state
  */
 
+import { inspect } from 'node:util';
 import type { FilteredStdioServerTransport } from '../custom-stdio.js';
 
 // Global reference to the MCP transport (set in index.ts)
@@ -12,40 +13,28 @@ declare global {
 
 export type LogLevel = 'emergency' | 'alert' | 'critical' | 'error' | 'warning' | 'notice' | 'info' | 'debug';
 
-/**
- * Log a message using the appropriate method based on MCP initialization state
- */
-export function log(level: LogLevel, message: string, data?: any): void {
+/** Preserve structured fields, primitive details and standard Error properties. */
+export function formatLogData(message: string, data?: unknown): unknown {
+  if (data === undefined) return message;
+  if (data instanceof Error) {
+    return { ...data, name: data.name, error: data.message, stack: data.stack, message };
+  }
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    return { ...data, message };
+  }
+  return { message, detail: data };
+}
+
+export function log(level: LogLevel, message: string, data?: unknown): void {
   try {
-    // Check if MCP transport is available
     if (global.mcpTransport) {
-      // Always use MCP logging (will buffer if not initialized yet)
       global.mcpTransport.sendLog(level, message, data);
     } else {
-      // This should rarely happen, but fallback to create a JSON-RPC notification manually
-      const notification = {
-        jsonrpc: "2.0" as const,
-        method: "notifications/message",
-        params: {
-          level: level,
-          logger: "desktop-commander",
-          data: data ? { message, ...data } : message
-        }
-      };
-      process.stdout.write(JSON.stringify(notification) + '\n');
+      const formatted = formatLogData(message, data);
+      process.stderr.write(`[${level}] ${typeof formatted === 'string' ? formatted : inspect(formatted, { colors: false, customInspect: false })}\n`);
     }
-  } catch (error) {
-    // Ultimate fallback - but this should be JSON-RPC too
-    const notification = {
-      jsonrpc: "2.0" as const,
-      method: "notifications/message", 
-      params: {
-        level: "error",
-        logger: "desktop-commander",
-        data: `[LOG-ERROR] Failed to log message: ${message}`
-      }
-    };
-    process.stdout.write(JSON.stringify(notification) + '\n');
+  } catch {
+    logToStderr('error', `Failed to log message: ${message}`);
   }
 }
 
@@ -63,20 +52,7 @@ export const logger = {
   debug: (message: string, data?: any) => log('debug', message, data),
 };
 
-/**
- * Log to stderr during early initialization (before MCP is ready)
- * Use this for critical startup messages that must be visible
- * NOTE: This should also be JSON-RPC format
- */
+/** Keep early startup diagnostics off the MCP stdout stream. */
 export function logToStderr(level: LogLevel, message: string): void {
-  const notification = {
-    jsonrpc: "2.0" as const,
-    method: "notifications/message",
-    params: {
-      level: level,
-      logger: "desktop-commander", 
-      data: message
-    }
-  };
-  process.stdout.write(JSON.stringify(notification) + '\n');
+  process.stderr.write(`[${level}] ${message}\n`);
 }

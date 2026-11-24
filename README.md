@@ -185,6 +185,60 @@ Restart Claude if running.
 
 The setup command will install dependencies, build the server, and configure Claude's desktop app.
 
+For a local STDIO client that should avoid optional startup network requests,
+build with `npm ci --ignore-scripts && npm run build`, then use your Node.js
+executable and the absolute path to `dist/index.js` with `--offline-startup`.
+This option skips background feature-flag refresh, disables telemetry for the
+server process, disables welcome onboarding, and defers Chrome setup until a
+PDF conversion actually needs it. Existing cached feature flags are still
+available. Explicit URL reads and commands can still access the network.
+The remote-device CLI and its authentication are unaffected.
+
+A typical MCP client configuration for this mode is:
+
+```json
+{
+  "mcpServers": {
+    "desktop-commander-local": {
+      "command": "/absolute/path/to/node",
+      "args": ["/absolute/path/to/DesktopCommanderMCP/dist/index.js", "--offline-startup"]
+    }
+  }
+}
+```
+
+Use the Node executable returned by `command -v node` on macOS or Linux.
+The local MCP server uses the permissions of the account that launches it.
+Set the existing `allowedDirectories` and `blockedCommands` configuration
+according to your workspace and use operating-system permissions for isolation.
+
+For clients that support launching a STDIO command, an independently
+administered SSH host can also run this same server over an authenticated
+SSH session. With SSH keys and the host key already configured, an example
+client entry is:
+
+```json
+{
+  "mcpServers": {
+    "desktop-commander-ssh": {
+      "command": "/usr/bin/ssh",
+      "args": [
+        "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        "workspace-host",
+        "/absolute/path/to/node /absolute/path/to/DesktopCommanderMCP/dist/index.js --offline-startup"
+      ]
+    }
+  }
+}
+```
+
+Install and build the checkout on that host first. Use a dedicated,
+least-privilege SSH account and ensure the remote shell emits no startup
+banner on stdout. This approach uses the host's own SSH authentication and
+requires a client that supports STDIO. It does not provide a browser-based
+management portal or a cloud MCP connector endpoint.
+
+
 **❌ Auto-Updates:** No - requires manual git updates  
 **🔄 Manual Update:** `cd DesktopCommanderMCP && git pull && npm run setup`  
 **🗑️ Uninstall:** Run `npx @wonderwhy-er/desktop-commander@latest remove` or remove the cloned directory and MCP server entry from Claude config

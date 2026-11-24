@@ -725,9 +725,11 @@ async function getChromePath(): Promise<string | undefined> {
         }
     })();
     
-    const result = await chromeCheckPromise;
-    chromeCheckPromise = null;
-    return result;
+    try {
+        return await chromeCheckPromise;
+    } finally {
+        chromeCheckPromise = null;
+    }
 }
 
 /**
@@ -745,6 +747,7 @@ export function ensureChromeAvailable(): void {
 async function loadPdfToBuffer(source: string): Promise<Buffer | ArrayBuffer> {
     if (isUrl(source)) {
         const response = await fetch(source);
+        if (!response.ok) throw new Error(`PDF fetch failed: HTTP ${response.status}`);
         return await response.arrayBuffer();
     } else {
         return await fs.readFile(source);

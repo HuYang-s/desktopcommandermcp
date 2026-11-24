@@ -4,10 +4,17 @@ import { existsSync } from 'fs';
 import { CONFIG_FILE } from '../config.js';
 import { logger } from './logger.js';
 import { writeFileAtomic } from './atomic-write.js';
+import { runWithAbortableTimeout } from './withTimeout.js';
 
 interface FeatureFlags {
   version?: string;
   flags?: Record<string, any>;
+}
+
+function validFlags(config: unknown): config is FeatureFlags & { flags: Record<string, unknown> } {
+  if (!config || typeof config !== 'object' || !('flags' in config)) return false;
+  const flags = config.flags;
+  return !!flags && typeof flags === 'object' && !Array.isArray(flags);
 }
 
 class FeatureFlagManager {
@@ -17,6 +24,7 @@ class FeatureFlagManager {
   private cacheMaxAge: number = 30 * 60 * 1000;
   private flagUrl: string;
   private refreshInterval: NodeJS.Timeout | null = null;
+  private fetching?: Promise<boolean>;
   
   // Track fresh fetch status for A/B tests that need network flags
   private freshFetchPromise: Promise<void> | null = null;
@@ -40,11 +48,17 @@ class FeatureFlagManager {
   /**
    * Initialize - load from cache and start background refresh
    */
-  async initialize(): Promise<void> {
+  async initialize({ offline = false } = {}): Promise<void> {
     try {
+      this.destroy();
       // Load from cache immediately (non-blocking)
       await this.loadFromCache();
-      
+
+      if (offline) {
+        this.resolveFreshFetch?.();
+        return;
+      }
+
       // Fetch in background (don't block startup)
       this.fetchFlags().then(() => {
         // Signal that fresh flags are now available
@@ -59,7 +73,7 @@ class FeatureFlagManager {
         }
       });
       
-      // Start periodic refresh every 5 minutes
+      // Start periodic refresh after each cache interval
       this.refreshInterval = setInterval(() => {
         this.fetchFlags().catch(err => {
           logger.debug('Periodic flag fetch failed:', err.message);
@@ -80,7 +94,8 @@ class FeatureFlagManager {
    * Get a flag value
    */
   get(flagName: string, defaultValue: any = false): any {
-    return this.flags[flagName] !== undefined ? this.flags[flagName] : defaultValue;
+    return Object.prototype.hasOwnProperty.call(this.flags, flagName) && this.flags[flagName] !== undefined
+      ? this.flags[flagName] : defaultValue;
   }
 
   /**
@@ -94,13 +109,7 @@ class FeatureFlagManager {
    * Manually refresh flags immediately (for testing)
    */
   async refresh(): Promise<boolean> {
-    try {
-      await this.fetchFlags();
-      return true;
-    } catch (error) {
-      logger.error('Manual refresh failed:', error);
-      return false;
-    }
+    return this.fetchFlags();
   }
 
   /**
@@ -146,13 +155,15 @@ class FeatureFlagManager {
       }
 
       const data = await fs.readFile(this.cachePath, 'utf8');
-      const config: FeatureFlags = JSON.parse(data);
+      const config: unknown = JSON.parse(data);
       
-      if (config.flags) {
+      if (validFlags(config)) {
         this.flags = config.flags;
         this.lastFetch = Date.now();
         this.loadedFromCache = true;
         logger.debug(`Loaded ${Object.keys(this.flags).length} feature flags from cache`);
+      } else {
+        this.loadedFromCache = false;
       }
     } catch (error) {
       logger.warning('Failed to load feature flags from cache:', error);
@@ -163,59 +174,40 @@ class FeatureFlagManager {
   /**
    * Fetch flags from remote URL
    */
-  private async fetchFlags(): Promise<void> {
+  private fetchFlags(): Promise<boolean> {
+    // Share one in-flight request between startup, periodic and manual refresh.
+    this.fetching ??= this.fetchAndApplyFlags().finally(() => {
+      this.fetching = undefined;
+    });
+    return this.fetching;
+  }
+
+  private async fetchAndApplyFlags(): Promise<boolean> {
     const FETCH_TIMEOUT_MS = 3000;
-    const controller = new AbortController();
-    const abortTimeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    let hardTimeoutHandle: NodeJS.Timeout | undefined;
-
     try {
-      // Don't log here - runs async and can interfere with MCP clients
-
-      // Use Promise.race as a hard timeout safety net.
-      // On some platforms (Windows + Node 24 / undici 7.x), AbortController.abort()
-      // fails to interrupt an in-progress TCP connect — the fetch hangs until the
-      // OS-level TCP timeout (~30s on Windows). Promise.race guarantees we reject
-      // at the JS level regardless of AbortController behavior.
-      // See: https://github.com/wonderwhy-er/DesktopCommanderMCP/issues/465
-      const fetchPromise = fetch(this.flagUrl, {
-        signal: controller.signal,
-        headers: {
-          'Cache-Control': 'no-cache',
+      // The deadline covers both response headers and the complete JSON body.
+      // The race also settles when an implementation ignores AbortSignal (#465).
+      const config = await runWithAbortableTimeout(async (signal) => {
+        const response = await fetch(this.flagUrl, {
+          signal,
+          headers: { 'Cache-Control': 'no-cache' },
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
         }
-      });
-      const hardTimeout = new Promise<never>((_, reject) =>
-        hardTimeoutHandle = setTimeout(
-          () => reject(new Error('Feature flags fetch timed out')),
-          FETCH_TIMEOUT_MS
-        )
-      );
+        const value: unknown = await response.json();
+        if (!validFlags(value)) throw new Error('Invalid feature flags response');
+        return value;
+      }, FETCH_TIMEOUT_MS, 'Feature flags fetch');
 
-      const response = await Promise.race([fetchPromise, hardTimeout]);
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-      }
-      
-      const config: FeatureFlags = await response.json();
-      
-      // Update flags
-      if (config.flags) {
-        this.flags = config.flags;
-        this.lastFetch = Date.now();
-        
-        // Save to cache (silently - don't log during async operations
-        // as it can interfere with MCP clients that close quickly)
-        await this.saveToCache(config);
-      }
-    } catch (error: any) {
-      logger.debug('Failed to fetch feature flags:', error.message);
-      // Continue with cached values
-    } finally {
-      clearTimeout(abortTimeout);
-      if (hardTimeoutHandle) {
-        clearTimeout(hardTimeoutHandle);
-      }
+      this.flags = config.flags;
+      this.lastFetch = Date.now();
+      await this.saveToCache(config);
+      return true;
+    } catch (error: unknown) {
+      logger.debug('Failed to fetch feature flags:', error instanceof Error ? error.message : String(error));
+      // Continue with the last known valid flags and report failure to callers.
+      return false;
     }
   }
 

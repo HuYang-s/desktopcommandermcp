@@ -56,6 +56,23 @@ async function run() {
     ok('slow operation rejects ETIMEDOUT and aborts the operation signal');
   }
 
+  // The timeout owns the result even if an abort listener rejects immediately.
+  {
+    const operation = (signal) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
+    await assert.rejects(runWithAbortableTimeout(operation, 10, 'abort race'), { code: 'ETIMEDOUT' });
+    ok('synchronous abort listener cannot replace ETIMEDOUT');
+  }
+
+  // A synchronous failure must use the normal rejected-promise cleanup path.
+  {
+    const failure = new Error('synchronous failure');
+    const promise = runWithAbortableTimeout(() => { throw failure; }, 60_000, 'throw');
+    await assert.rejects(promise, (error) => error === failure);
+    ok('synchronous operation throw is a rejected promise');
+  }
+
   // 3) The read timeout is 3 minutes — safely below the client's ~4-min cap.
   {
     assert.strictEqual(READ_OPERATION_TIMEOUT_MS, 3 * 60 * 1000, 'read timeout must be 3 minutes');
@@ -89,5 +106,5 @@ async function run() {
 }
 
 run()
-  .then(() => { console.log(`\nPASS (${passed}/4)`); exitProcess(0); })
+  .then(() => { console.log(`\nPASS (${passed}/6)`); exitProcess(0); })
   .catch((e) => { console.error(`\nFAIL: ${e.message}`); exitProcess(1); });

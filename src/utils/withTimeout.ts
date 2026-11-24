@@ -83,17 +83,17 @@ export function runWithAbortableTimeout<T>(
 
     const timeout = new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
-            controller.abort();
             const error = new Error(`${operationName} timed out after ${timeoutMs / 1000} seconds`) as NodeJS.ErrnoException;
             error.code = 'ETIMEDOUT';
+            // Settle the timeout before abort listeners can reject the operation.
             reject(error);
+            controller.abort(error);
         }, timeoutMs);
     });
 
-    const op = operation(controller.signal);
-    // Swallow the late abort rejection so it can't surface as an unhandled
-    // rejection after the timeout has already settled the race.
-    op.catch(() => {});
+    // Normalize synchronous throws into a rejected promise so the timer is
+    // cleared by the same cleanup path. Promise.race observes late rejections.
+    const op = Promise.resolve().then(() => operation(controller.signal));
 
     return Promise.race([op, timeout]).finally(() => clearTimeout(timeoutId));
 }

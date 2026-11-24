@@ -27,6 +27,7 @@ export class LazyPackage<T> {
     ) {}
 
     preload(): Promise<void> {
+        if (this.loaded || this.needsRestart) return Promise.resolve();
         this.running ??= new Promise((resolve) => setImmediate(resolve)).then(async () => {
             let loading: unknown;
             try {

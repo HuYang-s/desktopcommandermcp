@@ -222,15 +222,14 @@ async function testFailedOfficeSearchIsLogged() {
   ], { timeoutMs: 120_000 });
   assert.strictEqual(child.status, 0, `The search process failed (${child.status}): ${child.stderr}`);
 
-  const lines = child.stdout.trim().split('\n');
-  const { sessionId, isError, text } = JSON.parse(lines.pop());
+  const { sessionId, isError, text } = JSON.parse(child.stdout.trim());
   assert.strictEqual(isError, false, `The search should answer with its matches, got: ${text}`);
   // Some files couldn't be searched (#768): it said "✅ Search completed."
   assert(text.includes('memo.docx') && !text.includes('✅ Search completed.') &&
     text.endsWith(`\n⚠️ Completed, but some files couldn't be searched: the Excel search failed (${REASON}).`),
     `The search should complete with the DOCX match and say its Excel part failed, got: ${text}`);
-  // The rest of stdout is what the server logged: JSON-RPC notifications carrying the message in params.data
-  const logged = lines.map((line) => JSON.parse(line).params?.data);
+  // Direct module diagnostics are on stderr.
+  const logged = child.stderr.trim().split('\n').filter(Boolean).map(line => line.replace(/^\[error\] /, ''));
   assert.deepStrictEqual(logged, [`The excel part of search ${sessionId} failed; its matches are missing: ${REASON}`],
     'The log should say the Excel search failed, and why');
   console.log('✓ The search answered that its Excel part failed, and the log says why');

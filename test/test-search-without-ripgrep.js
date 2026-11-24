@@ -77,15 +77,14 @@ async function testWithoutRipgrep() {
     SEARCH_DIR, ...CASES.map(([pattern]) => pattern)
   ], { env: { ...process.env, DC_TEST_UNUSABLE_RIPGREP: UNUSABLE_RIPGREP }, timeoutMs: 60000 });
   assert.strictEqual(child.status, 0, `The process without ripgrep failed (${child.status}): ${child.stderr}`);
-  const lines = child.stdout.trim().split('\n');
-  const { fileSearch, contentSearch, results } = JSON.parse(lines.pop());
+  const { fileSearch, contentSearch, results } = JSON.parse(child.stdout.trim());
 
   const reported = { isError: true, text: 'Error starting search session: Failed to start ripgrep process' };
   assert.deepStrictEqual(fileSearch, reported, 'start_search (a file search) should answer as before');
   assert.deepStrictEqual(contentSearch, reported, 'start_search (a content search) should answer as before');
-  // The rest of stdout is what the server logged (JSON-RPC notifications, the message in params.data):
+  // The direct module diagnostics are on stderr:
   // the reason, once for each search that tried ripgrep - the two start_search calls, then searchFiles() per pattern
-  const logged = lines.map((line) => JSON.parse(line).params?.data);
+  const logged = child.stderr.trim().split('\n').filter(line => line.startsWith('[error] ')).map(line => line.slice('[error] '.length));
   assert.deepStrictEqual(logged, Array(2 + CASES.length).fill(START_REASON), 'The log should give the reason');
   console.log(`✓ start_search answers as before, and the log says "${START_REASON}"`);
 

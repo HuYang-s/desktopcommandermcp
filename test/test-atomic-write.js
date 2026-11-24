@@ -67,8 +67,42 @@ async function testFlushedBeforeRename() {
   }
 }
 
+async function testExclusiveTemporaryFile() {
+  const dir = createTempDir('dc-atomic-exclusive-');
+  const target = path.join(dir, 'config.json');
+  const existing = path.join(dir, 'existing.txt');
+  const oldTempPath = `${target}.${process.pid}.tmp`;
+  try {
+    await fsp.writeFile(target, 'old');
+    await fsp.writeFile(existing, 'keep');
+    if (process.platform !== 'win32') await fsp.symlink(existing, oldTempPath);
+    await writeFileAtomic(target, 'new');
+    assert.strictEqual(await fsp.readFile(existing, 'utf8'), 'keep');
+    assert.strictEqual(await fsp.readFile(target, 'utf8'), 'new');
+    if (process.platform !== 'win32') {
+      assert((await fsp.lstat(oldTempPath)).isSymbolicLink());
+      assert.strictEqual((await fsp.stat(target)).mode & 0o777, 0o600);
+    }
+    const before = (await fsp.readdir(dir)).sort();
+    await assert.rejects(writeFileAtomic(target, 'uncommitted', {
+      beforeCommit: () => { throw new Error('commit rejected'); }
+    }), /commit rejected/);
+    assert.strictEqual(await fsp.readFile(target, 'utf8'), 'new');
+    assert.deepStrictEqual((await fsp.readdir(dir)).sort(), before);
+    await Promise.all([
+      writeFileAtomic(target, 'first'),
+      writeFileAtomic(target, 'second'),
+    ]);
+    assert.strictEqual(await fsp.readFile(target, 'utf8'), 'second');
+    console.log('✓ temporary files are isolated, failed commits are cleaned up, writes remain ordered');
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+}
+
 export default async function runTests() {
   await testFlushedBeforeRename();
+  await testExclusiveTemporaryFile();
   return true;
 }
 

@@ -82,6 +82,9 @@ async function checkShutdown(mode) {
 }
 
 export default async function runTests() {
-  for (const mode of ['EOF', 'SIGTERM', 'SIGINT']) await checkShutdown(mode);
+  // On Windows child.kill(signal) forcibly terminates the process. EOF is
+  // the portable graceful worker shutdown contract.
+  const modes = process.platform === 'win32' ? ['EOF'] : ['EOF', 'SIGTERM', 'SIGINT'];
+  for (const mode of modes) await checkShutdown(mode);
 }
 runIfMain(import.meta.url, runTests);

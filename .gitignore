@@ -61,3 +61,12 @@ test_search.js
 
 # Test reports: junit.xml, results.json, results.tap per runner (test/README.md)
 test-results/
+
+# Local Windows deployment downloads and test reports
+/deploy/windows/tunnel-client/
+/deploy/windows/.tunnel-stage-*/
+/windows-test-results/
+/windows-e2e-results.json
+/windows-tunnel-results.json
+/cross-platform-e2e-results.json
+/cross-platform-tunnel-results.json

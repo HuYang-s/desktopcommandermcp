@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startProcess, interactWithProcess, forceTerminate, MAX_VIRTUAL_NODE_SESSIONS, MAX_CONCURRENT_NODE_EXECUTIONS } from '../dist/tools/improved-process-tools.js';
+import { waitForProcessExit } from './helpers/wait-for-process-exit.js';
 import { createTempDir } from './helpers/test-env.js';
 import { runIfMain } from './helpers/run-if-main.js';
 
@@ -39,7 +40,7 @@ export default async function runTests() {
     assert.match(limited.content[0].text, /execution limit/);
     const terminated = await forceTerminate({ pid: pids[0] });
     assert(!terminated.isError);
-    assert.throws(() => process.kill(started[0], 0), { code: 'ESRCH' });
+    await waitForProcessExit(started[0]);
     assert((await tasks[0]).isError);
     const recovered = await interactWithProcess({ pid: pids[MAX_CONCURRENT_NODE_EXECUTIONS], input: 'console.log("recovered")' });
     assert.equal(recovered.content[0].text, 'recovered\n');
@@ -47,7 +48,7 @@ export default async function runTests() {
   } finally {
     await Promise.allSettled(pids.map(pid => forceTerminate({ pid })));
     await Promise.allSettled(tasks);
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 runIfMain(import.meta.url, runTests);

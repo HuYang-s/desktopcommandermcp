@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,6 +25,7 @@ async function parent() {
   mkdirSync(path.dirname(configPath), { recursive: true });
   writeFileSync(configPath, JSON.stringify({ telemetryEnabled: false, welcomeOnboardingEligible: false, pendingWelcomeOnboarding: false }));
   const child = fork(TEST_FILE, [], { env: { ...process.env, HOME: home, USERPROFILE: home, DC_ATOMIC_WORKER: '1' }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  const exited = once(child, 'exit');
   let done = false, parseFailures = 0, reads = 0;
   child.on('message', (m) => { if (m.type === 'done') done = true; });
   const deadline = Date.now() + TIMEOUT_MS;
@@ -37,8 +39,9 @@ async function parent() {
     assert.equal(parseFailures, 0, `reader observed ${parseFailures} malformed config snapshots across ${reads} reads`);
     console.log(`✓ ${reads} concurrent config reads saw only complete JSON during ${WRITES} large writes`);
   } finally {
-    child.kill('SIGTERM');
-    rmSync(home, { recursive: true, force: true });
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await exited;
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

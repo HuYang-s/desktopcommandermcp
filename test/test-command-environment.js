@@ -61,6 +61,15 @@ export default async function runTests() {
     assert.strictEqual(pathExt, expected, `${name}: PATHEXT`);
     console.log(`✓ ${name}`);
   }
+  await withEnv({ PATHEXT: undefined }, async () => {
+    process.env.PathExt = '.CPL';
+    try {
+      const env = getCommandEnvironment();
+      assert.deepStrictEqual(Object.keys(env).filter(key => key.toUpperCase() === 'PATHEXT'), ['PATHEXT']);
+      assert.strictEqual(env.PATHEXT, `${STANDARD_PATHEXT};.CPL`);
+      console.log('✓ differently cased PathExt is replaced without duplicate keys');
+    } finally { delete process.env.PathExt; }
+  });
   return true;
 }
 

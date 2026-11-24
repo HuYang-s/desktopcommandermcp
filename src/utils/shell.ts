@@ -123,6 +123,11 @@ function getRepairedPathExt(): string {
 export function getCommandEnvironment(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   if (isWindows()) {
+    // Node sorts environment keys and passes only the first case-insensitive
+    // match on Windows. Remove alternate spellings before replacing a value.
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === 'PATHEXT') delete env[key];
+    }
     env.PATHEXT = getRepairedPathExt();
     // process.env ignores the name's case on Windows; the copy doesn't, so it's read here
     const drive = process.env.SystemDrive || path.win32.parse(process.env.SystemRoot ?? '').root;

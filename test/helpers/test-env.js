@@ -29,7 +29,10 @@ export const NO_WSL_INTEROP = new URL('../fixtures/no-wsl-interop-preload.mjs', 
  */
 export function createTestEnv() {
   const home = createTempDir(TEST_HOME_PREFIX);
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !LEFT_OUT.includes(name)));
+  const isolatedNames = new Set([...LEFT_OUT, 'HOME', 'USERPROFILE', 'DESKTOP_COMMANDER_DISABLE_TELEMETRY', 'DC_FLAG_URL']);
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    !isolatedNames.has(process.platform === 'win32' ? name.toUpperCase() : name) &&
+    !/^(CONTROL_PLANE_|OPENAI_(API_KEY|ADMIN_KEY|ACCESS_TOKEN)$)/i.test(name)));
   const env = {
     ...inherited,
     HOME: home,

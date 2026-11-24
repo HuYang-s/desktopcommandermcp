@@ -296,10 +296,7 @@ export const MAX_CACHED_SEARCH_SESSIONS = 64;
     if (this.getActiveSessionCount() + this.startingProcesses.size >= MAX_ACTIVE_SEARCH_SESSIONS) {
       throw new Error('Active search session limit reached; stop a search before starting another');
     }
-    const rgProcess = spawn(rgPath, args, {
-      windowsHide: true,  // Prevent visible console windows on Windows
-      cwd: rootIsDirectory ? validPath : undefined
-    });
+    const rgProcess = this.spawnRipgrep(rgPath, args, rootIsDirectory ? validPath : undefined);
     this.startingProcesses.add(rgProcess);
     try {
       await this.whenStarted(rgProcess);
@@ -1153,6 +1150,10 @@ export const MAX_CACHED_SEARCH_SESSIONS = 64;
    * reported. 'spawn' or 'error' comes on the next tick, before any I/O, so
    * the caller still sets up its handlers in time.
    */
+  private spawnRipgrep(executable: string, args: string[], cwd?: string): ChildProcess {
+    return spawn(executable, args, { windowsHide: true, cwd });
+  }
+
   private async whenStarted(child: ChildProcess): Promise<void> {
     try {
       await once(child, 'spawn');

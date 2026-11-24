@@ -1,0 +1,16 @@
+config_version: 1
+control_plane:
+  base_url: "https://api.openai.com"
+  tunnel_id: "tunnel_REPLACE_WITH_WINDOWS_ID"
+  api_key: "env:CONTROL_PLANE_API_KEY"
+health:
+  listen_addr: "127.0.0.1:0"
+admin_ui:
+  open_browser: false
+log:
+  level: info
+  format: json
+mcp:
+  commands:
+    - channel: main
+      command: '"C:/Program Files/nodejs/node.exe" --import "file:///C:/DesktopCommander/dist/runtime/tunnel-worker-env.js" "C:/DesktopCommander/dist/index.js" --offline-startup --managed-shutdown'

@@ -7,6 +7,7 @@ import { validatePath } from './tools/filesystem.js';
 import { capture } from './utils/capture.js';
 import { logger } from './utils/logger.js';
 import { getRipgrepPath } from './utils/ripgrep-resolver.js';
+import { terminateProcessTree } from './utils/process-tree.js';
 import { isExcelFile } from './utils/files/index.js';
 import { exceljsPackage } from './utils/files/excel.js';
 import { pizzipPackage } from './utils/files/docx.js';
@@ -250,6 +251,8 @@ export const MAX_OUTPUT_LINE_CHARS = Math.floor(constants.MAX_STRING_LENGTH / 2)
 
 /** The most of ripgrep's error output (stderr) a session keeps, in characters */
 const MAX_KEPT_ERROR_CHARS = 64 * 1024;
+export const MAX_ACTIVE_SEARCH_SESSIONS = 16;
+export const MAX_CACHED_SEARCH_SESSIONS = 64;
 
 /**
  * Search Session Manager - handles ripgrep processes like terminal sessions
@@ -258,6 +261,8 @@ const MAX_KEPT_ERROR_CHARS = 64 * 1024;
   private sessions = new Map<string, SearchSession>();
   private sessionCounter = 0;
   private cleanupTimer: NodeJS.Timeout | null = null;
+  private shuttingDown = false;
+  private startingProcesses = new Set<ChildProcess>();
 
   /**
    * Start a new search session (like start_process)
@@ -265,6 +270,7 @@ const MAX_KEPT_ERROR_CHARS = 64 * 1024;
    */
 
   async startSearch(options: SearchSessionOptions): Promise<SearchState & { results: SearchResult[] }> {
+    if (this.shuttingDown) throw new Error('Search manager is shutting down');
     const sessionId = `search_${++this.sessionCounter}_${Date.now()}`;
     
     // Validate path first
@@ -286,11 +292,25 @@ const MAX_KEPT_ERROR_CHARS = 64 * 1024;
     // that can't be stat'ed (missing...) can't be searched: start_search answers
     // with why, as for any search that can't start.
     const rootIsDirectory = (await fs.stat(validPath)).isDirectory();
+    if (this.shuttingDown) throw new Error('Search manager is shutting down');
+    if (this.getActiveSessionCount() + this.startingProcesses.size >= MAX_ACTIVE_SEARCH_SESSIONS) {
+      throw new Error('Active search session limit reached; stop a search before starting another');
+    }
     const rgProcess = spawn(rgPath, args, {
       windowsHide: true,  // Prevent visible console windows on Windows
       cwd: rootIsDirectory ? validPath : undefined
     });
-    await this.whenStarted(rgProcess);
+    this.startingProcesses.add(rgProcess);
+    try {
+      await this.whenStarted(rgProcess);
+    } finally {
+      this.startingProcesses.delete(rgProcess);
+    }
+    if (this.shuttingDown) {
+      // shutdown() already owns this process. Keep an error listener until it exits.
+      rgProcess.on('error', () => {});
+      throw new Error('Search manager is shutting down');
+    }
 
     // Create session
     let markCompleted!: () => void;
@@ -315,6 +335,7 @@ const MAX_KEPT_ERROR_CHARS = 64 * 1024;
     };
 
     this.sessions.set(sessionId, session);
+    this.pruneCachedSessions();
 
     // Set up process event handlers
     this.setupProcessHandlers(session);
@@ -523,6 +544,25 @@ const MAX_KEPT_ERROR_CHARS = 64 * 1024;
       clearInterval(this.cleanupTimer);
       this.cleanupTimer = null;
     }
+  }
+
+  async shutdown(): Promise<boolean> {
+    this.shuttingDown = true;
+    const sessions = [...this.sessions.values()];
+    const processes = new Set(this.startingProcesses);
+    for (const session of sessions) {
+      if (!session.isComplete) session.stopReason ??= 'stopped';
+      this.stopOfficeSources(session);
+      if (session.pendingSources.has('ripgrep')) {
+        session.stoppedRipgrep = true;
+        processes.add(session.process);
+      }
+    }
+    const results = await Promise.allSettled([...processes].map(process => terminateProcessTree(process)));
+    const ended = results.every(result => result.status === 'fulfilled' && result.value);
+    this.dispose();
+    if (ended) await Promise.all(sessions.map(session => session.completed));
+    return ended;
   }
 
   /**
@@ -940,6 +980,17 @@ const MAX_KEPT_ERROR_CHARS = 64 * 1024;
    * Clean up completed sessions older than specified time
    * Called automatically by cleanup interval
    */
+  private pruneCachedSessions(): void {
+    if (this.sessions.size <= MAX_CACHED_SEARCH_SESSIONS) return;
+    const completed = [...this.sessions.values()]
+      .filter(session => session.isComplete)
+      .sort((a, b) => a.lastReadTime - b.lastReadTime);
+    for (const session of completed) {
+      if (this.sessions.size <= MAX_CACHED_SEARCH_SESSIONS) break;
+      this.sessions.delete(session.id);
+    }
+  }
+
   cleanupSessions(maxAge: number = 5 * 60 * 1000): void {
     const cutoffTime = Date.now() - maxAge;
     

@@ -94,6 +94,14 @@ export interface ProcessStartResult extends CommandExecutionResult {
  * since-start snapshot reads.
  */
 export const MAX_BUFFERED_OUTPUT_CHARS = 50 * 1024 * 1024;  // per session; oldest lines evicted first
+export const MAX_BUFFERED_OUTPUT_LINES = 1_000_000;
+export const MAX_COMPLETED_OUTPUT_CHARS = 100 * 1024 * 1024;
+export const MAX_COMPLETED_OUTPUT_LINES = 1_000_000;
+const MAX_COMPLETED_SESSIONS = 100;
+export const MAX_ACTIVE_SESSIONS = 32;
+export const MAX_ACTIVE_OUTPUT_CHARS = 100 * 1024 * 1024;
+export const MAX_ACTIVE_OUTPUT_LINES = 1_000_000;
+const MAX_TIMING_EVENTS = 4096;
 const MAX_LINE_CHARS = 1024 * 1024;                  // force-split longer lines so eviction can work
 const MAX_WAIT_OUTPUT_CHARS = 2 * 1024 * 1024;       // start_process wait buffer (the initial output it returns)
 
@@ -116,6 +124,7 @@ export class TerminalManager {
   private completedSessions: Map<number, CompletedSession> = new Map();
   private deliveryTurn = 0;
   private deliveryTurnOpen = false;
+  private shuttingDown = false;
 
   /**
    * Send input to a running process
@@ -150,6 +159,8 @@ export class TerminalManager {
     } catch (error) {
       // If there's an error getting the config, fall back to the default shell
     }
+    if (this.shuttingDown) throw new Error('Terminal manager is shutting down');
+    if (this.sessions.size >= MAX_ACTIVE_SESSIONS) throw new Error('Active terminal session limit reached; close a session before starting another');
     // Get the shell from config if not specified
     const shellToUse = getCommandShell(shell, config.defaultShell);
     const waitLimit = getProcessWaitLimit(timeoutMs, maxWaitMs);
@@ -330,7 +341,7 @@ export class TerminalManager {
         this.recordOutput(session, 'stdout', text);
 
         // Record output event if collecting timing
-        if (collectTiming) {
+        if (collectTiming && !resolved && outputEvents.length < MAX_TIMING_EVENTS) {
           outputEvents.push({
             timestamp: now,
             deltaMs: now - startTime,
@@ -341,10 +352,10 @@ export class TerminalManager {
         }
 
         // Immediate check for a prompt
-        if (waitingForInput()) {
+        if (!resolved && waitingForInput()) {
           exitReason = 'early_exit_quick_pattern';
 
-          if (collectTiming && outputEvents.length > 0) {
+          if (collectTiming && !resolved && outputEvents.length > 0) {
             outputEvents[outputEvents.length - 1].matchedPattern = 'quick_pattern';
           }
 
@@ -372,7 +383,7 @@ export class TerminalManager {
         this.recordOutput(session, 'stderr', text);
 
         // Record output event if collecting timing
-        if (collectTiming) {
+        if (collectTiming && !resolved && outputEvents.length < MAX_TIMING_EVENTS) {
           outputEvents.push({
             timestamp: now,
             deltaMs: now - startTime,
@@ -417,13 +428,8 @@ export class TerminalManager {
             endTime: new Date()
           });
 
-          // Keep only last 100 completed sessions
-          if (this.completedSessions.size > 100) {
-            const oldestKey = Array.from(this.completedSessions.keys())[0];
-            this.completedSessions.delete(oldestKey);
-          }
-
           this.sessions.delete(childProcess.pid);
+          this.pruneCompletedSessions();
         }
         exitReason = 'process_exit';
         resolveOnce({
@@ -440,11 +446,58 @@ export class TerminalManager {
    * buffer, and to that stream's tail for state detection.
    */
   private recordOutput(session: ManagedSession, stream: OutputStream, text: string): void {
+    const completed = this.completedSessions.get(session.pid)?.session === session;
+    // A descendant can hold output pipes open after the root exits. Once its
+    // completed session was evicted, discard late data instead of retaining it.
+    if (this.sessions.get(session.pid) !== session && !completed) return;
     this.appendToLineBuffer(session, text);
     const tail = session.streams[stream];
     tail.text = (text.length >= STATE_DETECTION_TAIL_CHARS ? text : tail.text + text).slice(-STATE_DETECTION_TAIL_CHARS);
     tail.chars += text.length;
     tail.turn = this.currentDeliveryTurn();
+    if (completed) this.pruneCompletedSessions();
+    else this.pruneActiveOutput();
+  }
+
+  private pruneActiveOutput(): void {
+    const sessions = [...this.sessions.values()];
+    let chars = sessions.reduce((sum, session) => sum + session.bufferedChars, 0);
+    let lines = sessions.reduce((sum, session) => sum + session.outputLines.length, 0);
+    if (chars <= MAX_ACTIVE_OUTPUT_CHARS && lines <= MAX_ACTIVE_OUTPUT_LINES) return;
+    // Prefer trimming the largest buffer so a new quiet session retains its output.
+    sessions.sort((a, b) => chars > MAX_ACTIVE_OUTPUT_CHARS
+      ? b.bufferedChars - a.bufferedChars
+      : b.outputLines.length - a.outputLines.length);
+    for (const session of sessions) {
+      if (chars <= MAX_ACTIVE_OUTPUT_CHARS && lines <= MAX_ACTIVE_OUTPUT_LINES) break;
+      const oldChars = session.bufferedChars;
+      const oldLines = session.outputLines.length;
+      this.trimLineBuffer(session,
+        Math.max(0, oldChars - Math.max(0, chars - MAX_ACTIVE_OUTPUT_CHARS)),
+        Math.max(1, oldLines - Math.max(0, lines - MAX_ACTIVE_OUTPUT_LINES)));
+      chars -= oldChars - session.bufferedChars;
+      lines -= oldLines - session.outputLines.length;
+    }
+  }
+
+  private pruneCompletedSessions(): void {
+    let chars = 0;
+    let lines = 0;
+    for (const { session } of this.completedSessions.values()) {
+      chars += session.bufferedChars;
+      lines += session.outputLines.length;
+    }
+    for (const [pid, { session }] of this.completedSessions) {
+      if (this.completedSessions.size <= MAX_COMPLETED_SESSIONS &&
+          chars <= MAX_COMPLETED_OUTPUT_CHARS && lines <= MAX_COMPLETED_OUTPUT_LINES) break;
+      this.completedSessions.delete(pid);
+      chars -= session.bufferedChars;
+      lines -= session.outputLines.length;
+      session.outputLines = [];
+      session.bufferedChars = 0;
+      session.lastReadOpenLine = '';
+      session.streams = newStreamTails();
+    }
   }
 
   /**
@@ -514,8 +567,14 @@ export class TerminalManager {
     // Count them first and drop them with one splice: on an array this large
     // every shift() copies the whole array, and a line-by-line shift() stalled
     // the event loop for seconds per chunk once a session reached the cap.
+    this.trimLineBuffer(session, MAX_BUFFERED_OUTPUT_CHARS, MAX_BUFFERED_OUTPUT_LINES);
+  }
+
+  private trimLineBuffer(session: TerminalSession, maxChars: number, maxLines: number): void {
     let evicted = 0;
-    while (session.bufferedChars > MAX_BUFFERED_OUTPUT_CHARS && evicted < session.outputLines.length - 1) {
+    while ((session.bufferedChars > maxChars ||
+            session.outputLines.length - evicted > maxLines) &&
+            evicted < session.outputLines.length - 1) {
       const droppedJoinedChars = session.outputLines[evicted].length + 1; // +1 for its join separator
       session.bufferedChars -= droppedJoinedChars;
       session.evictedChars += droppedJoinedChars;
@@ -854,6 +913,14 @@ export class TerminalManager {
     }
     capture('server_request_error', {error: 'Process tree termination failed', message: `Failed to terminate process ${pid}:`});
     return 'failed';
+  }
+
+  /** End tracked terminal sessions when the owning stdio server shuts down. */
+  async shutdown(): Promise<boolean> {
+    this.shuttingDown = true;
+    const results = await Promise.allSettled([...this.sessions.keys()].map(pid => this.forceTerminate(pid)));
+    this.completedSessions.clear();
+    return results.every(result => result.status === 'fulfilled' && result.value !== 'failed');
   }
 
   listActiveSessions(): ActiveSession[] {

@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { SearchManager, MAX_ACTIVE_SEARCH_SESSIONS, MAX_CACHED_SEARCH_SESSIONS } from '../dist/search-manager.js';
+import { createTempDir } from './helpers/test-env.js';
+import { runIfMain } from './helpers/run-if-main.js';
+
+export default async function runTests() {
+  const dir = createTempDir('dc-search-budget-');
+  const options = { rootPath: dir, pattern: 'needle', searchType: 'content' };
+  await fs.writeFile(path.join(dir, 'fixture.txt'), 'needle\n');
+  const manager = new SearchManager();
+  try {
+    const completed = [];
+    for (let i = 0; i < MAX_CACHED_SEARCH_SESSIONS + 2; i++) {
+      const { sessionId } = await manager.startSearch(options);
+      await manager.waitForCompletion(sessionId);
+      completed.push(sessionId);
+    }
+    assert.equal(manager.listSearchSessions().length, MAX_CACHED_SEARCH_SESSIONS);
+    assert.deepEqual(manager.listSearchSessions().map(s => s.id), completed.slice(2));
+    console.log('✓ completed search cache retains the most recently read sessions within its cap');
+    if (process.platform !== 'win32') {
+      await fs.writeFile(path.join(dir, 'fixture.txt'), 'needle\n'.repeat(300000));
+      const original = manager.whenStarted.bind(manager);
+      const children = [];
+      manager.whenStarted = async proc => {
+        await original(proc);
+        children.push(proc);
+        assert(proc.kill('SIGSTOP'));
+      };
+      try {
+        const active = await Promise.all(Array.from({ length: MAX_ACTIVE_SEARCH_SESSIONS }, () => manager.startSearch(options)));
+        assert.equal(active.length, MAX_ACTIVE_SEARCH_SESSIONS);
+        assert.equal(manager.getActiveSessionCount(), MAX_ACTIVE_SEARCH_SESSIONS);
+        await assert.rejects(manager.startSearch(options), /session limit/);
+        assert(manager.listSearchSessions().length <= MAX_CACHED_SEARCH_SESSIONS);
+        assert.equal(await manager.shutdown(), true);
+        assert(children.every(proc => proc.exitCode !== null || proc.signalCode !== null));
+        console.log('✓ active search cap rejects excess work and all managed ripgrep processes terminate');
+      } finally {
+        for (const proc of children) if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+      }
+    }
+  } finally {
+    await manager.shutdown();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+runIfMain(import.meta.url, runTests);

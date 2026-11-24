@@ -8,6 +8,8 @@ import { formatLogData } from './utils/logger.js';
 
 const MAX_BUFFERED_MESSAGES = 128;
 const MAX_BUFFERED_BYTES = 256 * 1024;
+const MAX_PENDING_NOTIFICATION_BYTES = 512 * 1024;
+const MAX_PENDING_NOTIFICATIONS = 256;
 
 /** Keep application output separate from the MCP protocol stream. */
 export class FilteredStdioServerTransport extends StdioServerTransport {
@@ -23,6 +25,11 @@ export class FilteredStdioServerTransport extends StdioServerTransport {
   private messageBuffer: string[] = [];
   private bufferedBytes = 0;
   private droppedMessages = 0;
+  private pendingNotificationBytes = 0;
+  private pendingNotifications = 0;
+  private droppedNotifications = 0;
+  private outputFailed = false;
+  private closed = false;
   private clientName = 'unknown';
   private disableNotifications = false;
 
@@ -30,11 +37,32 @@ export class FilteredStdioServerTransport extends StdioServerTransport {
     super();
     this.setupConsoleRedirection();
     this.setupStdoutFiltering();
+    process.stdout.on('error', this.onOutputError);
+  }
+
+  private onOutputError = (error: Error) => {
+    if (this.outputFailed) return;
+    this.outputFailed = true;
+    try {
+      this.onerror?.(error);
+    } finally {
+      void this.close().catch(() => {});
+    }
+  };
+
+  override async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    await super.close();
   }
 
   /** Only messages sent through the transport can write protocol frames. */
   override send(message: JSONRPCMessage): Promise<void> {
     return new Promise((resolve, reject) => {
+      if (this.closed || this.outputFailed || process.stdout.destroyed) {
+        reject(new Error('MCP stdout is closed'));
+        return;
+      }
       this.originalStdoutWrite.call(process.stdout, serializeMessage(message), 'utf8', (error?: Error | null) => {
         if (error) reject(error);
         else resolve();
@@ -114,12 +142,45 @@ export class FilteredStdioServerTransport extends StdioServerTransport {
     };
   }
 
+  /** Best-effort notifications must not accumulate behind a slow client.
+   * Protocol responses still use send() and are never dropped by this limit.
+   */
+  private tryWriteNotification(frame: string): boolean {
+    if (this.closed || this.outputFailed || process.stdout.destroyed) return false;
+    const bytes = Buffer.byteLength(frame);
+    if (this.pendingNotifications >= MAX_PENDING_NOTIFICATIONS ||
+        Math.max(this.pendingNotificationBytes, process.stdout.writableLength) + bytes > MAX_PENDING_NOTIFICATION_BYTES) {
+      return false;
+    }
+    this.pendingNotifications++;
+    this.pendingNotificationBytes += bytes;
+    try {
+      this.originalStdoutWrite.call(process.stdout, frame, 'utf8', (error?: Error | null) => {
+        this.pendingNotifications--;
+        this.pendingNotificationBytes -= bytes;
+        if (error) this.onOutputError(error);
+      });
+      return true;
+    } catch (error) {
+      this.pendingNotifications--;
+      this.pendingNotificationBytes -= bytes;
+      this.onOutputError(error instanceof Error ? error : new Error(String(error)));
+      return false;
+    }
+  }
+
   private writeNotification(frame: string) {
-    this.originalStdoutWrite.call(process.stdout, frame);
+    if (this.droppedNotifications > 0) {
+      const count = this.droppedNotifications;
+      if (this.tryWriteNotification(this.logFrame('warning', `${count} notifications suppressed due to stdout backpressure or size`))) {
+        this.droppedNotifications = 0;
+      }
+    }
+    if (!this.tryWriteNotification(frame)) this.droppedNotifications++;
   }
 
   private queueLog(level: LogLevel, data: unknown) {
-    if (this.disableNotifications) return;
+    if (this.closed || this.outputFailed || this.disableNotifications) return;
     let frame: string;
     try {
       frame = this.logFrame(level, data);
@@ -172,6 +233,7 @@ export class FilteredStdioServerTransport extends StdioServerTransport {
   }
 
   public cleanup() {
+    process.stdout.off('error', this.onOutputError);
     Object.assign(console, this.originalConsole);
     process.stdout.write = this.originalStdoutWrite;
     this.messageBuffer = [];

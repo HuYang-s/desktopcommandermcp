@@ -5,7 +5,9 @@
 import './bootstrap.js';
 import { FilteredStdioServerTransport } from './custom-stdio.js';
 import { server, flushDeferredMessages } from './server.js';
-import { commandManager } from './command-manager.js';
+import { terminalManager } from './terminal-manager.js';
+import { searchManager } from './search-manager.js';
+import { shutdownNodeSessions } from './tools/improved-process-tools.js';
 import { configManager } from './config-manager.js';
 import { featureFlagManager } from './utils/feature-flags.js';
 import { runSetup } from './npm-scripts/setup.js';
@@ -63,6 +65,32 @@ async function runServer() {
     // Export transport for use throughout the application
     global.mcpTransport = transport;
 
+    // Opt in for supervised cloud sessions. A permanent stdio disconnect
+    // owns the lifetime of the tasks it started.
+    const managedShutdown = process.argv.includes('--managed-shutdown');
+    let shuttingDown = false;
+    const shutdown = (code: number) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      const deadline = setTimeout(() => {
+        logToStderr('warning', 'Managed shutdown reached its 15-second cleanup deadline');
+        exitProcess(code || 1);
+      }, 15_000);
+      featureFlagManager.destroy();
+      void Promise.allSettled([
+        server.close(),
+        terminalManager.shutdown(),
+        searchManager.shutdown(),
+        shutdownNodeSessions(),
+      ]).then(results => {
+        clearTimeout(deadline);
+        const failed = results.some(result =>
+          result.status === 'rejected' || result.value === false);
+        if (failed) logToStderr('warning', 'Managed shutdown could not finish all cleanup');
+        exitProcess(code || (failed ? 1 : 0));
+      });
+    };
+
     try {
       deferLog('info', 'Loading configuration...');
       await configManager.loadConfig();
@@ -95,7 +123,8 @@ async function runServer() {
       });
 
       logger.error(`Uncaught exception: ${errorMessage}`);
-      exitProcess(1);
+      if (managedShutdown) shutdown(1);
+      else exitProcess(1);
     });
 
     // Handle unhandled rejections: log and keep serving. The code that created
@@ -123,7 +152,10 @@ async function runServer() {
     deferLog('info', 'Connecting server...');
 
     // Set up event-driven initialization completion handler
+    let initialized = false;
     server.oninitialized = () => {
+      if (initialized || shuttingDown) return;
+      initialized = true;
       // This callback is triggered after the client sends the "initialized" notification
       // At this point, the MCP protocol handshake is fully complete
       transport.enableNotifications();
@@ -147,7 +179,15 @@ async function runServer() {
       preloadFileSupport();
     };
 
+    if (managedShutdown) {
+      server.onclose = () => shutdown(0);
+      process.once('SIGINT', () => shutdown(130));
+      process.once('SIGTERM', () => shutdown(143));
+      process.stdin.once('end', () => shutdown(0));
+      process.stdin.once('error', () => shutdown(1));
+    }
     await server.connect(transport);
+    if (managedShutdown && process.stdin.readableEnded) shutdown(0);
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     logger.error(`FATAL ERROR: ${errorMessage}`);

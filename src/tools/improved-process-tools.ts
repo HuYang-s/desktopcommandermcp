@@ -1,5 +1,5 @@
 import {
-  terminalManager, MAX_BUFFERED_OUTPUT_CHARS, getProcessWaitLimit, type ProcessStartResult,
+  terminalManager, MAX_BUFFERED_OUTPUT_CHARS, MAX_BUFFERED_OUTPUT_LINES, getProcessWaitLimit, type ProcessStartResult,
 } from '../terminal-manager.js';
 import { commandManager, type UnseenProgram } from '../command-manager.js';
 import { StartProcessArgsSchema, ReadProcessOutputArgsSchema, InteractWithProcessArgsSchema, ForceTerminateArgsSchema, ListSessionsArgsSchema } from './schemas.js';
@@ -11,6 +11,7 @@ import { getCommandEnvironment, getCommandShell } from '../utils/shell.js';
 import { terminateProcessTree } from '../utils/process-tree.js';
 import { MAX_PROCESS_WAIT_MS } from '../config.js';
 import { spawn } from 'child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -23,9 +24,63 @@ const mcpRoot = path.resolve(__dirname, '..', '..');
 // Track virtual Node sessions (PIDs that are actually Node fallback sessions)
 const virtualNodeSessions = new Map<number, { timeout_ms: number }>();
 let virtualPidCounter = -1000; // Use negative PIDs for virtual sessions
+let nodeSessionsShuttingDown = false;
+export const MAX_VIRTUAL_NODE_SESSIONS = 64;
+export const MAX_CONCURRENT_NODE_EXECUTIONS = 8;
+const pendingNodeTasks = new Map<Promise<ServerResult>, number>();
+const activeNodeExecutions = new Set<{ sessionPid: number; terminate: () => Promise<boolean> }>();
+
+/** Stop active scripts as well as clearing their virtual sessions. */
+export async function shutdownNodeSessions(): Promise<boolean> {
+  nodeSessionsShuttingDown = true;
+  virtualNodeSessions.clear();
+  const results = await Promise.allSettled([...activeNodeExecutions].map(execution => execution.terminate()));
+  const ended = results.every(result => result.status === 'fulfilled' && result.value);
+  if (ended) await Promise.allSettled([...pendingNodeTasks.keys()]);
+  return ended;
+}
 
 /** How long a node:local script's output pipes may stay open after its timeout ended its tree */
 const PIPES_CLOSE_WAIT_MS = 1000;
+// Retain a prefix of each stream. Continue draining and counting lines even
+// after the limit so a verbose script cannot block on a full pipe.
+export const MAX_NODE_OUTPUT_CHARS = 2 * 1024 * 1024;
+class BoundedNodeOutput {
+  text = '';
+  truncated = false;
+  private lines = 0;
+  private endsWithNewline = false;
+  private hasContent = false;
+
+  append(chunk: string): void {
+    if (!chunk) return;
+    for (let i = chunk.indexOf('\n'); i !== -1; i = chunk.indexOf('\n', i + 1)) this.lines++;
+    this.endsWithNewline = chunk.endsWith('\n');
+    this.hasContent ||= /\S/.test(chunk);
+    if (this.truncated) return;
+    const remaining = MAX_NODE_OUTPUT_CHARS - this.text.length;
+    let kept = chunk.slice(0, remaining);
+    if (kept.length < chunk.length) {
+      this.truncated = true;
+      // The stream decoder yields complete Unicode characters; do not split
+      // a surrogate pair at the retained prefix boundary.
+      if (/[\uD800-\uDBFF]$/.test(kept)) kept = kept.slice(0, -1);
+    }
+    this.text += kept;
+  }
+
+  get totalLines(): number {
+    return this.hasContent ? this.lines + Number(!this.endsWithNewline) : 0;
+  }
+
+  get shownLines(): number {
+    return this.text.trim() ? this.text.replace(/\r?\n$/, '').split('\n').length : 0;
+  }
+
+  display(stream: string): string {
+    return this.text + (this.truncated ? `\n[${stream} truncated at ${MAX_NODE_OUTPUT_CHARS} characters]` : '');
+  }
+}
 
 /** The answer when some processes of a session could not be ended */
 export function terminationFailedResult(pid: number): ServerResult {
@@ -39,27 +94,74 @@ export function terminationFailedResult(pid: number): ServerResult {
  * Execute Node.js code via temp file (fallback when Python unavailable)
  * Creates temp .mjs file in MCP directory for ES module import access
  */
-async function executeNodeCode(code: string, timeout_ms: number = 30000, sessionPid: number): Promise<ServerResult> {
-  const tempFile = path.join(mcpRoot, `.mcp-exec-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`);
+function executeNodeCode(code: string, timeout_ms: number, sessionPid: number): Promise<ServerResult> {
+  if (pendingNodeTasks.size >= MAX_CONCURRENT_NODE_EXECUTIONS) {
+    return Promise.resolve({
+      content: [{ type: 'text', text: 'Node.js execution limit reached; retry after a script finishes' }],
+      isError: true
+    });
+  }
+  const task = runNodeCode(code, timeout_ms, sessionPid).finally(() => pendingNodeTasks.delete(task));
+  pendingNodeTasks.set(task, sessionPid);
+  return task;
+}
+
+async function runNodeCode(code: string, timeout_ms: number, sessionPid: number): Promise<ServerResult> {
+  const tempFile = path.join(mcpRoot, `.mcp-exec-${randomUUID()}.mjs`);
+  let ownsTempFile = false;
 
   try {
-    await fs.writeFile(tempFile, code, 'utf8');
+    const handle = await fs.open(tempFile, 'wx', 0o600);
+    ownsTempFile = true;
+    try {
+      await handle.writeFile(code, 'utf8');
+    } finally {
+      await handle.close();
+    }
+    if (nodeSessionsShuttingDown || !virtualNodeSessions.has(sessionPid)) {
+      throw new Error('Node.js session has closed');
+    }
 
-    const result = await new Promise<{ stdout: string; stderr: string; exitCode: number; treeSurvived?: boolean }>((resolve) => {
+    const result = await new Promise<{ stdout: BoundedNodeOutput; stderr: BoundedNodeOutput; exitCode: number; treeSurvived?: boolean }>((resolve) => {
       const proc = spawn(process.execPath, [tempFile], {
         cwd: mcpRoot,
         env: getCommandEnvironment(),
         windowsHide: true  // Prevent visible console windows on Windows
       });
+      let termination: Promise<boolean> | undefined;
+      let pipeCleanupTimer: NodeJS.Timeout | undefined;
+      const execution = {
+        sessionPid,
+        terminate: () => {
+          termination ??= terminateProcessTree(proc).then(success => {
+            if (!success) {
+              termination = undefined;
+            } else {
+              // The root can exit while an untracked descendant still holds the pipes.
+              pipeCleanupTimer = setTimeout(() => {
+                proc.stdout.destroy();
+                proc.stderr.destroy();
+              }, PIPES_CLOSE_WAIT_MS);
+              pipeCleanupTimer.unref();
+              if (proc.stdout.destroyed && proc.stderr.destroyed) clearTimeout(pipeCleanupTimer);
+            }
+            return success;
+          });
+          return termination;
+        }
+      };
+      activeNodeExecutions.add(execution);
 
-      let stdout = '';
-      let stderr = '';
+      const stdout = new BoundedNodeOutput();
+      const stderr = new BoundedNodeOutput();
+      proc.stdout.setEncoding('utf8');
+      proc.stderr.setEncoding('utf8');
 
       // Not spawn's own timeout option: that kills only the script, leaving the
       // processes it started running and holding its output pipes open, so
       // 'close' never came and the call never returned.
       const timer = setTimeout(async () => {
-        if (await terminateProcessTree(proc)) {
+        if (await execution.terminate()) {
           // The tree ended, but a process that left it before the walk (one
           // started by a child that has exited) may still hold the output
           // pipes: 'close' answers if it comes within PIPES_CLOSE_WAIT_MS
@@ -69,30 +171,35 @@ async function executeNodeCode(code: string, timeout_ms: number = 30000, session
         // pipes, so 'close' may never come: answer now and stop reading them
         proc.stdout.destroy();
         proc.stderr.destroy();
+        if (proc.exitCode !== null || proc.signalCode !== null) activeNodeExecutions.delete(execution);
         resolve({ stdout, stderr, exitCode: 1, treeSurvived: true });
       }, timeout_ms);
 
-      proc.stdout.on('data', (data) => {
-        stdout += data.toString();
+      proc.stdout.on('data', (data: string) => {
+        stdout.append(data);
       });
 
-      proc.stderr.on('data', (data) => {
-        stderr += data.toString();
+      proc.stderr.on('data', (data: string) => {
+        stderr.append(data);
       });
 
       proc.on('close', (exitCode) => {
         clearTimeout(timer);
+        clearTimeout(pipeCleanupTimer);
+        activeNodeExecutions.delete(execution);
         resolve({ stdout, stderr, exitCode: exitCode ?? 1 });
       });
 
       proc.on('error', (err) => {
         clearTimeout(timer);
-        resolve({ stdout, stderr: stderr + '\n' + err.message, exitCode: 1 });
+        clearTimeout(pipeCleanupTimer);
+        if (proc.pid === undefined || proc.exitCode !== null || proc.signalCode !== null) {
+          activeNodeExecutions.delete(execution);
+        }
+        stderr.append('\n' + err.message);
+        resolve({ stdout, stderr, exitCode: 1 });
       });
     });
-
-    // Clean up temp file
-    await fs.unlink(tempFile).catch(() => {});
 
     if (result.treeSurvived) {
       return terminationFailedResult(sessionPid);
@@ -102,32 +209,30 @@ async function executeNodeCode(code: string, timeout_ms: number = 30000, session
       return {
         content: [{
           type: "text",
-          text: `Execution failed (exit code ${result.exitCode}):\n${result.stderr}\n${result.stdout}`
+          text: `Execution failed (exit code ${result.exitCode}):\n${result.stderr.display('stderr')}\n${result.stdout.display('stdout')}`
         }],
         isError: true
       };
     }
 
-    // Each call runs a fresh script and the session waits for the next one; the output isn't cut
-    const outputLines = result.stdout.trim().length > 0 ? result.stdout.replace(/\r?\n$/, '').split('\n').length : 0;
+    // Each call runs a fresh script and the session waits for the next one.
+    const output = result.stdout.display('stdout') || '(no output)';
+    const stderrNotice = result.stderr.truncated ? '\n[stderr truncated while draining script output]' : '';
     return {
       content: [{
         type: "text",
-        text: result.stdout || '(no output)'
+        text: output + stderrNotice
       }],
       structuredContent: {
         pid: sessionPid,
         status: 'waiting_for_input',
-        truncated: false,
-        shownLines: outputLines,
-        totalLines: outputLines,
+        truncated: result.stdout.truncated || result.stderr.truncated,
+        shownLines: result.stdout.shownLines,
+        totalLines: result.stdout.totalLines,
       },
     };
 
   } catch (error) {
-    // Clean up temp file on error
-    await fs.unlink(tempFile).catch(() => {});
-
     return {
       content: [{
         type: "text",
@@ -135,6 +240,8 @@ async function executeNodeCode(code: string, timeout_ms: number = 30000, session
       }],
       isError: true
     };
+  } finally {
+    if (ownsTempFile) await fs.unlink(tempFile).catch(() => {});
   }
 }
 
@@ -214,6 +321,12 @@ function captureProcessCommand(command: string): void {
 
 /** Virtual PIDs retain the same interaction/termination routing without spawning an OS process. */
 function startNodeSession(timeoutMs: number | undefined): ServerResult {
+  if (nodeSessionsShuttingDown) {
+    return { content: [{ type: 'text', text: 'Node.js sessions are shutting down' }], isError: true };
+  }
+  if (virtualNodeSessions.size >= MAX_VIRTUAL_NODE_SESSIONS) {
+    return { content: [{ type: 'text', text: 'Virtual Node.js session limit reached; close an unused session first' }], isError: true };
+  }
   const virtualPid = virtualPidCounter--;
   virtualNodeSessions.set(virtualPid, { timeout_ms: timeoutMs || 30000 });
 
@@ -449,7 +562,7 @@ export async function readProcessOutput(args: unknown, maxWaitMs: number = MAX_P
   // markers used by other tools).
   if (result.evictedLines && result.evictedLines > 0) {
     const capMB = Math.round(MAX_BUFFERED_OUTPUT_CHARS / 1024 / 1024);
-    statusMessage += `\n[WARNING: output exceeded the ${capMB}MB buffer cap; the ${result.evictedLines} earliest lines were evicted and cannot be read. Line numbers and totals refer to the retained buffer only]`;
+    statusMessage += `\n[WARNING: output exceeded the buffer cap (${capMB} Mi characters or ${MAX_BUFFERED_OUTPUT_LINES} lines); the ${result.evictedLines} earliest lines were evicted and cannot be read. Line numbers and totals refer to the retained buffer only]`;
   }
 
   // Add process state info
@@ -805,8 +918,15 @@ export async function forceTerminate(args: unknown): Promise<ServerResult> {
   const pid = parsed.data.pid;
 
   // Handle virtual Node.js sessions (node:local)
-  if (virtualNodeSessions.has(pid)) {
+  const nodeExecutions = [...activeNodeExecutions].filter(execution => execution.sessionPid === pid);
+  const nodeTasks = [...pendingNodeTasks].filter(([, sessionPid]) => sessionPid === pid).map(([task]) => task);
+  if (virtualNodeSessions.has(pid) || nodeExecutions.length > 0 || nodeTasks.length > 0) {
     virtualNodeSessions.delete(pid);
+    const results = await Promise.allSettled(nodeExecutions.map(execution => execution.terminate()));
+    if (results.some(result => result.status === 'rejected' || !result.value)) {
+      return terminationFailedResult(pid);
+    }
+    await Promise.allSettled(nodeTasks);
     return {
       content: [{
         type: "text",

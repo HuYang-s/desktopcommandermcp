@@ -288,6 +288,29 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
    }
    throw Error('Request not found');
   },
+  // Local operator inventory only. Do not register these methods as MCP tools.
+  async localOperations(){
+   await cleanup();
+   const rows=new Map(),priority=['pending','claimed','queued','running','result'];
+   for(const name of await fs.readdir(state)){
+    const match=name.match(/^([a-f0-9-]{36})\.(pending|claimed|queued|running|result)\.json$/i);
+    if(!match||!uuid.test(match[1]))continue;
+    const [,id,suffix]=match,r=await get(id,suffix);
+    if(!r||r.id!==id||!actorOK(r.actor))continue;
+    if(rows.has(id)&&rows.get(id).rank>=priority.indexOf(suffix))continue;
+    const status=suffix==='result'?r.status:suffix==='pending'?(r.expiresAt<Date.now()?'expired':'pending_local_approval'):suffix==='claimed'?'execution_uncertain':suffix==='running'?(await get(id,'cancel')?'cancel_requested':'running'):'queued';
+    rows.set(id,{id,actor:r.actor,operation:r.operation,path:r.path,task:r.task??null,action:r.action??null,status,at:r.completedAt??r.approvedAt??r.createdAt,expiresAt:r.expiresAt??null,rank:priority.indexOf(suffix)});
+   }
+   return {platform:process.platform,operations:[...rows.values()].sort((a,b)=>b.at-a.at).slice(0,200).map(({rank,...r})=>r)};
+  },
+  async localCancel(id){
+   // This method is for the authenticated loopback UI, not for remote clients.
+   const entry=(await this.localOperations()).operations.find(r=>r.id===id);
+   if(!entry)throw Error('Operation not found');
+   if(entry.status==='pending_local_approval')return this.cancel(entry.actor,id);
+   if(entry.operation==='managed_task'&&['queued','running','cancel_requested'].includes(entry.status))return this.cancelManaged(entry.actor,id);
+   throw Error('Operation no longer cancellable');
+  },
   async pending(){
    await cleanup();const out=[];
    for(const n of await fs.readdir(state)){if(!n.endsWith('.pending.json'))continue;const id=n.slice(0,-13);if(!uuid.test(id))continue;const r=await get(id,'pending');if(r&&r.expiresAt>Date.now()){const {content,...rest}=validateRequest(r);out.push({...rest,bytes:Buffer.byteLength(content)});}}

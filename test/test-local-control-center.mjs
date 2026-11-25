@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import os from 'node:os';import path from 'node:path';import {promises as fs} from 'node:fs';
+import {setTimeout as delay} from 'node:timers/promises';
+import {createWorkspaceService} from '../deploy/multi-client/device-workspace.mjs';
+import {createApprovalUI} from '../deploy/multi-client/approval-ui.mjs';
+import {dispatchWorkspace} from '../deploy/multi-client/private-workspace-rpc.mjs';
+const dir=await fs.mkdtemp(path.join(os.tmpdir(),'dc-local-center-')),workspace=path.join(dir,'share'),approvalDirectory=path.join(dir,'approval');
+await fs.mkdir(workspace,{mode:0o700});await fs.mkdir(approvalDirectory,{mode:0o700});
+const s=await createWorkspaceService({workspace,approvalDirectory}),ui=await createApprovalUI({service:s});let browser;
+try{
+ const a=await s.requestWrite('client-a',{operation:'create',path:'never.txt',content:'fixture'});
+ const b=await s.requestAction('client-b',{operation:'managed_task',task:'performance_sample',path:'report.txt'});
+ await s.decide(b.requestId,true);
+ const auth={Authorization:'Bearer '+ui.token};
+ const get=async()=>{const r=await fetch(ui.url+'/api/operations',{headers:auth});assert.equal(r.status,200);return r.json();};
+ const cancel=(id,confirmation=id.slice(-8),origin=ui.url)=>fetch(ui.url+'/api/cancel',{method:'POST',headers:{...auth,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({id,confirmation})});
+ assert.equal((await fetch(ui.url+'/api/operations')).status,401);
+ assert.equal((await fetch(ui.url+'/api/operations',{headers:{...auth,Origin:'https://evil.example'}})).status,403);
+ const rows=(await get()).operations;
+ assert.equal(rows.length,2);assert(rows.some(x=>x.actor==='client-a'&&x.status==='pending_local_approval'));assert(rows.some(x=>x.actor==='client-b'&&x.status==='queued'));assert(rows.every(x=>!('content' in x)));
+ await assert.rejects(dispatchWorkspace(s,'client-a','localOperations',{}));
+ await assert.rejects(dispatchWorkspace(s,'client-a','localCancel',{id:b.requestId}));
+ await assert.rejects(s.cancelManaged('client-a',b.requestId));
+ assert.equal((await cancel(a.requestId,'bad')).status,400);
+ assert.equal((await cancel(a.requestId,a.requestId.slice(-8),'https://evil.example')).status,403);
+ if(process.env.DC_BROWSER_EXECUTABLE){
+  const {default:puppeteer}=await import('puppeteer');
+  browser=await puppeteer.launch({headless:true,executablePath:process.env.DC_BROWSER_EXECUTABLE,userDataDir:path.join(dir,'browser')});
+  const page=await browser.newPage();await page.goto(ui.url+'/#'+ui.token,{waitUntil:'networkidle0'});
+  await page.waitForFunction(()=>document.getElementById('stats').children.length===4);
+  await page.click('[data-filter=active]');
+  await page.waitForFunction(()=>document.getElementById('list').textContent.includes('排队中'));
+  await page.click('#list article button');await page.waitForFunction(()=>!document.getElementById('cancel-detail').hidden);
+  await page.type('#cancel-confirm',b.requestId.slice(-8));await page.click('#cancel-submit');
+  await page.waitForFunction(()=>document.getElementById('msg').textContent.includes('已取消'));
+  await page.click('[data-filter=history]');await page.waitForFunction(()=>document.getElementById('list').textContent.includes('已取消'));
+  console.log('PASS real Chromium local queue view, explicit cancellation and history');
+ }else assert.equal((await cancel(b.requestId)).status,200);
+ assert.equal((await s.managedStatus('client-b',b.requestId)).status,'cancelled');
+ assert.equal((await cancel(a.requestId)).status,200);
+ await assert.rejects(fs.stat(path.join(workspace,'never.txt')));
+ const c=await s.requestAction('client-c',{operation:'managed_task',task:'performance_sample',path:'running.txt'});
+ await s.decide(c.requestId,true);const running=s.runNextManagedJob();
+ for(let i=0;i<50;i++){if((await get()).operations.some(x=>x.id===c.requestId&&x.status==='running'))break;await delay(50);}
+ assert((await get()).operations.some(x=>x.id===c.requestId&&x.status==='running'));
+ const rr=await cancel(c.requestId);assert.equal(rr.status,200);assert.equal((await rr.json()).status,'cancel_requested');await running;
+ assert.equal((await s.managedStatus('client-c',c.requestId)).status,'cancelled');
+ assert.equal((await cancel(c.requestId)).status,400);
+ assert.equal((await get()).operations.filter(x=>x.status==='cancelled').length,3);
+ console.log('PASS local-only operation inventory, authentication, cross-client operator cancellation, running child termination and terminal state');
+}finally{if(browser)await browser.close();await ui.close();await fs.rm(dir,{recursive:true,force:true});}

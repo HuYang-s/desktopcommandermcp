@@ -80,6 +80,12 @@ Enable DC_DESKTOP_DEVICE_OPS=1 only with managed mode. The independent desktop c
 
 For the deployment smoke test set DC_SMOKE_MANAGED=1 and DC_SMOKE_DESKTOP=1 together with DC_SMOKE_EXTENDED=1, DC_SMOKE_ADVANCED=1 and DC_SMOKE_WORKSPACE=1. Optionally supply a synthetic binary fixture as described above. The test submits and cancels task/desktop/copy proposals, and does not capture the screen or approve real user requests.
 
+## Local control center
+
+The approval launcher opens the upgraded local control center (loopback-only, ephemeral bearer session, 15-minute lifetime). It shows pending, active, history and all retained operations, updates the task summary every three seconds when not reviewing a request, and supports explicit local cancellation. The local owner can cancel pending operations and queued or running managed tasks regardless of originating OAuth client. Cancellation requires the final eight characters of the operation ID. A running task reports cancel_requested until its actual terminal state is persisted. The local-only inventory and cancel endpoints are not registered as MCP tools or private RPC operations. They return metadata, not proposed file contents; detailed previews remain available through the approval endpoint.
+
+Use the existing desktop approval shortcut. Close and reopen any already-running approval panel to load the new code. No gateway restart, OAuth reauthorization, or additional public listener is required for this upgrade.
+
 ## Regression tests
 
 From the project root:
@@ -93,6 +99,7 @@ From the project root:
     node test/test-extended-device-operations.mjs
     node test/test-managed-device-operations.mjs
     node test/test-desktop-actions.mjs
+    node test/test-local-control-center.mjs
     # Optional real Chromium form regression:
     node test/test-web-gateway-browser.mjs
 

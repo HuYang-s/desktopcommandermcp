@@ -86,6 +86,12 @@ The approval launcher opens the upgraded local control center (loopback-only, ep
 
 Use the existing desktop approval shortcut. Close and reopen any already-running approval panel to load the new code. No gateway restart, OAuth reauthorization, or additional public listener is required for this upgrade.
 
+## Local application/window inventory and task creation
+
+The local control center now contains two additional panels. Application inventory is read on demand; macOS uses NSWorkspace/NSRunningApplication to enumerate regular applications, Windows uses visible MainWindowHandle entries and User32 for foreground requests. Neither reads window titles, document contents, accessibility trees, or screenshots. Selection IDs expire in 60 seconds, are single-use and are scoped to the current loopback session. Native activation revalidates PID and launch identity (and Windows window ownership/handle). The result is a request outcome, not confirmation of foreground placement; Windows foreground restrictions are respected. These routes are not available over public MCP or private RPC.
+
+The local task panel creates performance_sample or system_inventory proposals with a simple new .txt filename. The local operator must still approve the proposal; normal managed worker limits and no-overwrite checks apply. This does not support arbitrary commands or custom executables. Reopen the existing desktop shortcut to load the updated UI, without restarting the public gateway.
+
 ## Regression tests
 
 From the project root:
@@ -100,6 +106,7 @@ From the project root:
     node test/test-managed-device-operations.mjs
     node test/test-desktop-actions.mjs
     node test/test-local-control-center.mjs
+    node test/test-local-windows.mjs
     # Optional real Chromium form regression:
     node test/test-web-gateway-browser.mjs
 

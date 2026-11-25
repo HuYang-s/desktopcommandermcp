@@ -6,6 +6,7 @@ import { randomBytes,timingSafeEqual,createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { createWorkspaceService } from './device-workspace.mjs';
+import { createLocalWindowSession } from './local-windows.mjs';
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const equal=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const assets={
@@ -13,7 +14,7 @@ const assets={
  '/app.js':['approval-ui.js','text/javascript; charset=utf-8'],
  '/style.css':['approval-ui.css','text/css; charset=utf-8']
 };
-export async function createApprovalUI({service,port=0,lifetime=900000}){
+export async function createApprovalUI({service,port=0,lifetime=900000,windowSession=createLocalWindowSession()}){
  const token=randomBytes(32).toString('base64url'),started=Date.now();let active=0,server;
  const files={};for(const [url,[file,type]] of Object.entries(assets))files[url]={type,content:await readFile(new URL(file,import.meta.url))};
  server=http.createServer(async(req,res)=>{
@@ -28,6 +29,19 @@ export async function createApprovalUI({service,port=0,lifetime=900000}){
   try{
    if(u.pathname==='/api/pending'&&req.method==='GET')return reply(200,await service.pending());
    if(u.pathname==='/api/operations'&&req.method==='GET')return reply(200,await service.localOperations());
+   if(u.pathname==='/api/windows'&&req.method==='GET')return reply(200,await windowSession.list());
+   if(u.pathname==='/api/local-task'&&req.method==='POST'&&req.headers.origin===origin&&/^application\/json(?:;|$)/i.test(req.headers['content-type']??'')){
+    const chunks=[];let size=0;for await(const c of req){size+=c.length;if(size>4096)return reply(413,{error:'too_large'});chunks.push(c);}
+    const d=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if(!d||Object.keys(d).length!==2||!['performance_sample','system_inventory'].includes(d.task)||typeof d.path!=='string'||!/^[-\w]{1,80}\.txt$/.test(d.path))return reply(400,{error:'invalid_task'});
+    return reply(200,await service.requestAction('local-operator',{operation:'managed_task',task:d.task,path:d.path}));
+   }
+   if(u.pathname==='/api/window-activate'&&req.method==='POST'&&req.headers.origin===origin&&/^application\/json(?:;|$)/i.test(req.headers['content-type']??'')){
+    const chunks=[];let size=0;for await(const c of req){size+=c.length;if(size>4096)return reply(413,{error:'too_large'});chunks.push(c);}
+    const d=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if(!d||Object.keys(d).length!==2||typeof d.id!=='string'||d.confirmation!==d.id.slice(-8))return reply(400,{error:'confirmation_required'});
+    return reply(200,await windowSession.activate(d.id,d.confirmation));
+   }
    if(u.pathname==='/api/request'&&req.method==='GET'){const request=await service.inspect(u.searchParams.get('id'));return reply(200,{request,digest:hash(request)});}
    if(u.pathname==='/api/cancel'&&req.method==='POST'&&req.headers.origin===origin&&/^application\/json(?:;|$)/i.test(req.headers['content-type']??'')){
     const chunks=[];let size=0;for await(const c of req){size+=c.length;if(size>4096)return reply(413,{error:'too_large'});chunks.push(c);}

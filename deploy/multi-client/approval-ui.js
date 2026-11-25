@@ -20,6 +20,7 @@ async function load(quiet=false){
  refreshing=true;
  try{
   const data=await api('/api/operations'),items=data.operations;
+  const direct=await api('/api/direct-policy');$('direct-state').textContent=direct.enabled?(direct.version===2?'全部现有操作免逐次审批':'常规操作免逐次审批')+' · '+direct.authorizedClients+' 个客户端 · 到期 '+new Date(direct.expiresAt).toLocaleString():'已关闭 · 需要逐次审批';$('direct-disable').disabled=!direct.enabled;
   const pending=items.filter(x=>x.status==='pending_local_approval'),running=items.filter(x=>active(x.status)),history=items.filter(x=>x.status!=='pending_local_approval'&&!active(x.status));
   $('stats').replaceChildren();
   for(const [label,value] of [['待审批',pending.length],['执行中 / 待核实',running.length],['历史',history.length],['本机平台',data.platform]]){
@@ -29,7 +30,7 @@ async function load(quiet=false){
   $('list').replaceChildren();
   for(const i of rows){
    const a=document.createElement('article'),title=document.createElement('strong'),p=document.createElement('p');
-   title.textContent=status(i.status)+' · '+i.operation+' · '+i.path;
+   title.textContent=status(i.status)+(i.authorizationMode==='preauthorized'?' · 预授权':'')+' · '+i.operation+' · '+i.path;
    p.textContent=(i.task??i.action??'')+' | '+i.actor+' | '+i.id.slice(-8)+' | '+new Date(i.at).toLocaleString();
    a.append(title,p);
    if(i.status==='pending_local_approval')a.append(button('查看 '+i.id.slice(-8),()=>show(i.id)));
@@ -82,6 +83,7 @@ $('local-task-create').onclick=async()=>{
  finally{busy=false;$('local-task-create').disabled=false;}
  if(r){filter='pending';for(const b of document.querySelectorAll('[data-filter]'))b.setAttribute('aria-pressed',String(b.dataset.filter==='pending'));await load();await show(r.requestId);message('已创建本机任务，等待确认。');}
 };
+$('direct-disable').onclick=async()=>{try{await api('/api/direct-disable',{confirmation:'DISABLE'});await load();message('已关闭本机直接执行，新任务恢复审批。');}catch(e){message(e.message);}};
 let windowSelected=null,windowExpires=0;
 function closeWindow(){windowSelected=null;$('window-detail').hidden=true;}
 $('windows-load').onclick=async()=>{

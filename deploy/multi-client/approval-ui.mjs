@@ -29,6 +29,13 @@ export async function createApprovalUI({service,port=0,lifetime=900000,windowSes
   try{
    if(u.pathname==='/api/pending'&&req.method==='GET')return reply(200,await service.pending());
    if(u.pathname==='/api/operations'&&req.method==='GET')return reply(200,await service.localOperations());
+   if(u.pathname==='/api/direct-policy'&&req.method==='GET')return reply(200,await service.localDirectStatus());
+   if(u.pathname==='/api/direct-disable'&&req.method==='POST'&&req.headers.origin===origin&&/^application\/json(?:;|$)/i.test(req.headers['content-type']??'')){
+    const chunks=[];let size=0;for await(const c of req){size+=c.length;if(size>1024)return reply(413,{error:'too_large'});chunks.push(c);}
+    const d=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if(!d||d.confirmation!=='DISABLE')return reply(400,{error:'confirmation_required'});
+    return reply(200,await service.localDisableDirect());
+   }
    if(u.pathname==='/api/windows'&&req.method==='GET')return reply(200,await windowSession.list());
    if(u.pathname==='/api/local-task'&&req.method==='POST'&&req.headers.origin===origin&&/^application\/json(?:;|$)/i.test(req.headers['content-type']??'')){
     const chunks=[];let size=0;for await(const c of req){size+=c.length;if(size>4096)return reply(413,{error:'too_large'});chunks.push(c);}

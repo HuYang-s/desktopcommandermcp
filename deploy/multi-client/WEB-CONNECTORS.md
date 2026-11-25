@@ -96,6 +96,12 @@ The local task panel creates performance_sample or system_inventory proposals wi
 
 For request_device_managed_task, the report path is optional. Omitting it (or supplying null or an empty string) creates a unique relative .txt report filename. For request_device_desktop_action, omit path for opening the workspace or Calculator; null and empty strings are treated as omitted, and "." is accepted only for opening the configured workspace. Screen capture still requires a new relative .png path and extended permission. Unknown parameters, arbitrary paths and unlisted tasks remain rejected. The gateway returns fixed diagnostic error codes for these two proposal tools and logs only the classification, not submitted values or file contents. The live smoke test exercises omitted report paths and "." for workspace opening, then cancels its synthetic proposals. Existing OAuth grants are unchanged.
 
+## Owner preauthorization: no per-operation confirmation
+
+The device owner may configure a private direct-policy.json in each device's approval state directory (outside the workspace), containing version, actorHashes (SHA256 of explicitly selected OAuth client IDs) and expiresAt (milliseconds, at most seven days ahead). Version 1 permits fixed managed tasks, fixed app launches, new text files, directories, non-overwriting text/binary copies and fixed reports. Version 2 additionally permits SHA256-checked replacement of supported shared text files and primary screen capture into a new shared PNG. Only those existing operations are covered; no arbitrary shell, software installation, arbitrary file paths or unrestricted GUI control is added. OAuth authentication and existing per-grant capabilities still apply. A Gemini account login alone does not authenticate requests to this gateway.
+
+The file is writable only by the local owner, not through MCP. The local control center shows the active policy and can disable it immediately for new submissions. Existing pending requests are never automatically replayed. Direct operations preserve normal validation, queue limits, audit state and cancellation; a successful launch request does not prove foreground placement. Rate limits are six per operation category per minute, with one screenshot per minute. The rate counters are in-memory per agent. A screenshot requires native screen access and an interactive session, may reveal sensitive information, and is published into the shared workspace readable by authorized extended clients. Direct execution does not bypass OS security prompts. On expiration or missing policy, operations fall back to local approval.
+
 ## Regression tests
 
 From the project root:
@@ -111,6 +117,7 @@ From the project root:
     node test/test-desktop-actions.mjs
     node test/test-local-control-center.mjs
     node test/test-local-windows.mjs
+    node test/test-direct-policy.mjs
     # Optional real Chromium form regression:
     node test/test-web-gateway-browser.mjs
 

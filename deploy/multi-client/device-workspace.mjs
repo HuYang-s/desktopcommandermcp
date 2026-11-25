@@ -117,7 +117,45 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
   return pending;
  }
  async function finishManaged(r,status,hash){
-  await atomic(record(r.id,'result'),JSON.stringify({id:r.id,actor:r.actor,operation:r.operation,path:r.path,task:r.task,status,completedAt:Date.now(),...(hash?{sha256:hash}:{})}));
+  await atomic(record(r.id,'result'),JSON.stringify({id:r.id,actor:r.actor,operation:r.operation,path:r.path,task:r.task,...(r.authorizationMode?{authorizationMode:r.authorizationMode}:{}),status,completedAt:Date.now(),...(hash?{sha256:hash}:{})}));
+ }
+ // Owner-controlled policy, outside the shared workspace. Never writable by MCP.
+ const directFile=path.join(state,'direct-policy.json'),lastDirect=new Map();
+ async function directPolicy(){
+  try{
+   const st=await fs.lstat(directFile);
+   if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>2048||process.platform!=='win32'&&((st.mode&0o077)!==0||st.uid!==process.getuid()))return null;
+   const d=JSON.parse(await fs.readFile(directFile,'utf8'));
+   if(![1,2].includes(d.version)||!Array.isArray(d.actorHashes)||d.actorHashes.length<1||d.actorHashes.length>8||!d.actorHashes.every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x))||!Number.isSafeInteger(d.expiresAt)||d.expiresAt<=Date.now()||d.expiresAt>Date.now()+7*24*60*60*1000)return null;
+   return d;
+  }catch{return null;}
+ }
+ async function eligible(r){
+  if(r.actor==='local-operator')return null;
+  const d=await directPolicy();
+  if(!d||!d.actorHashes.includes(sha(r.actor)))return null;
+  const kind=r.operation==='managed_task'&&managedTasks.includes(r.task)?'managed':
+   r.operation==='desktop_action'&&['open_workspace','open_calculator'].includes(r.action)?'desktop':
+   r.operation==='desktop_action'&&r.action==='capture_primary_screen'&&d.version===2?'capture':
+   r.operation==='replace'&&d.version===2?'replace':
+   ['create','mkdir','copy','copy_binary','diagnostic_report'].includes(r.operation)?'workspace':null;
+  return kind?sha(r.actor)+':'+kind:null;
+ }
+ async function submit(service,r,extra={}){
+  const k=await eligible(r);
+  if(k){
+   const recent=(lastDirect.get(k)??[]).filter(t=>Date.now()-t<60000);
+   if(recent.length>=(k.endsWith(':capture')?1:6))throw Error('Direct operation rate limited');
+   lastDirect.set(k,[...recent,Date.now()]);
+   r.authorizationMode='preauthorized';
+  }
+  await atomic(record(r.id,'pending'),JSON.stringify(r));
+  const pending={requestId:r.id,status:'pending_local_approval',expiresAt:new Date(r.expiresAt).toISOString(),operation:r.operation,path:r.path,...extra};
+  if(!k)return pending;
+  // Recheck local policy before claiming the newly created, exact allowlisted request.
+  if(!await eligible(r))return pending;
+  const result=await service.decide(r.id,true,sha(JSON.stringify(r)));
+  return {...pending,...result,authorizationMode:'preauthorized'};
  }
  let creating=false;
  return {
@@ -164,7 +202,7 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
    if(!actorOK(actor))throw Error('Invalid actor');
    const r=await this.inspect(id);if(r.actor!==actor)throw Error('Request not found');
    await fs.rename(record(id,'pending'),record(id,'claimed'));
-   await atomic(record(id,'result'),JSON.stringify({id,actor,operation:r.operation,path:r.path,...(r.task?{task:r.task}:{}),status:'cancelled',completedAt:Date.now()}));
+   await atomic(record(id,'result'),JSON.stringify({id,actor,operation:r.operation,path:r.path,...(r.task?{task:r.task}:{}),...(r.authorizationMode?{authorizationMode:r.authorizationMode}:{}),status:'cancelled',completedAt:Date.now()}));
    await fs.unlink(record(id,'claimed')).catch(()=>{});
    return {requestId:id,status:'cancelled'};
   },
@@ -190,8 +228,7 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
     await nonexistent(await resolve(root,r.path,true));
     if(r.operation==='copy'&&(await read(root,r.source)).sha256!==r.expectedSha256)throw Error('Source changed');
     if(r.operation==='copy_binary'&&(await binary(root,r.source)).sha256!==r.expectedSha256)throw Error('Source changed');
-    await atomic(record(r.id,'pending'),JSON.stringify(r));
-    return {requestId:r.id,status:'pending_local_approval',expiresAt:new Date(r.expiresAt).toISOString(),operation:r.operation,path:r.path};
+    return await submit(this,r);
    }finally{creating=false;}
   },
   async requestDesktop(actor,args){
@@ -201,8 +238,7 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
     const createdAt=Date.now(),r=validateRequest({id:randomUUID(),actor,createdAt,expiresAt:createdAt+TTL,operation:'desktop_action',action:args.action,path:args.path??'desktop-action',content:'',expectedSha256:null});
     if(await cleanup(true)>=20)throw Error('Too many pending requests');
     if(r.action==='capture_primary_screen')await nonexistent(await resolve(root,r.path,true));
-    await atomic(record(r.id,'pending'),JSON.stringify(r));
-    return {requestId:r.id,status:'pending_local_approval',action:r.action,path:r.path,expiresAt:new Date(r.expiresAt).toISOString()};
+    return await submit(this,r,{action:r.action});
    }finally{creating=false;}
   },
   async requestWrite(actor,args,provenance){
@@ -214,8 +250,7 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
     const f=await resolve(root,r.path,r.operation==='create');
     if(r.operation==='create'){try{await fs.lstat(f);throw Error('Destination exists');}catch(e){if(e.code!=='ENOENT')throw e;}}
     else if((await read(root,r.path)).sha256!==r.expectedSha256)throw Error('File changed; read again before proposing an edit');
-    await atomic(record(r.id,'pending'),JSON.stringify(r));
-    return {requestId:r.id,status:'pending_local_approval',expiresAt:new Date(r.expiresAt).toISOString(),operation:r.operation,path:r.path};
+    return await submit(this,r);
    }finally{creating=false;}
   },
   async managedStatus(actor,id){
@@ -289,6 +324,8 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
    throw Error('Request not found');
   },
   // Local operator inventory only. Do not register these methods as MCP tools.
+  async localDirectStatus(){const d=await directPolicy();return {enabled:!!d,expiresAt:d?.expiresAt??null,authorizedClients:d?.actorHashes.length??0,version:d?.version??null,operations:d?['performance_sample','system_inventory','open_workspace','open_calculator','create','mkdir','copy','copy_binary','diagnostic_report',...(d.version===2?['replace','capture_primary_screen']:[])]:[]};},
+  async localDisableDirect(){await fs.unlink(directFile).catch(e=>{if(e.code!=='ENOENT')throw e;});return {enabled:false};},
   async localOperations(){
    await cleanup();
    const rows=new Map(),priority=['pending','claimed','queued','running','result'];
@@ -299,7 +336,7 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
     if(!r||r.id!==id||!actorOK(r.actor))continue;
     if(rows.has(id)&&rows.get(id).rank>=priority.indexOf(suffix))continue;
     const status=suffix==='result'?r.status:suffix==='pending'?(r.expiresAt<Date.now()?'expired':'pending_local_approval'):suffix==='claimed'?'execution_uncertain':suffix==='running'?(await get(id,'cancel')?'cancel_requested':'running'):'queued';
-    rows.set(id,{id,actor:r.actor,operation:r.operation,path:r.path,task:r.task??null,action:r.action??null,status,at:r.completedAt??r.approvedAt??r.createdAt,expiresAt:r.expiresAt??null,rank:priority.indexOf(suffix)});
+    rows.set(id,{id,actor:r.actor,operation:r.operation,path:r.path,task:r.task??null,action:r.action??null,authorizationMode:r.authorizationMode??null,status,at:r.completedAt??r.approvedAt??r.createdAt,expiresAt:r.expiresAt??null,rank:priority.indexOf(suffix)});
    }
    return {platform:process.platform,operations:[...rows.values()].sort((a,b)=>b.at-a.at).slice(0,200).map(({rank,...r})=>r)};
   },
@@ -321,7 +358,7 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
    const r=await this.inspect(id);
    if(expectedDigest&&sha(JSON.stringify(r))!==expectedDigest)throw Error('Request changed after review');
    await fs.rename(record(id,'pending'),record(id,'claimed')); // single execution claim
-   let result={id,actor:r.actor,operation:r.operation,path:r.path,...(r.task?{task:r.task}:{}),...(r.action?{action:r.action}:{}),status:'denied',completedAt:Date.now()};
+   let result={id,actor:r.actor,operation:r.operation,path:r.path,...(r.task?{task:r.task}:{}),...(r.action?{action:r.action}:{}),...(r.authorizationMode?{authorizationMode:r.authorizationMode}:{}),status:'denied',completedAt:Date.now()};
    try{
     if(allow){
      if(r.operation==='desktop_action'){

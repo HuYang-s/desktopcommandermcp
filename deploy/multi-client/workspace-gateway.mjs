@@ -45,33 +45,33 @@ export async function createGateway({workspace, tokens, port=0, devices, workspa
   ]:[...TOOL_DEFS];
   if(workspaceRouter){
     const device={type:'string',enum:['mac','windows']},relative={type:'string',description:'Relative path inside that device’s dedicated shared directory'};
-    const add=(name,description,properties,required,readOnly=true)=>tools.push({name,description,inputSchema:{type:'object',properties:{device_id:device,...properties},required:['device_id',...required],additionalProperties:false},annotations:{readOnlyHint:readOnly,destructiveHint:false,idempotentHint:readOnly}});
+    const add=(name,description,properties,required,readOnly=true)=>tools.push({name,description,inputSchema:{type:'object',properties:{device_id:device,...properties},required:['device_id',...required],additionalProperties:false},annotations:{readOnlyHint:readOnly,destructiveHint:name==='request_device_text_write',idempotentHint:readOnly}});
     add('list_device_workspace','List files in the selected device’s dedicated workspace.',{path:relative},['path']);
     add('read_device_workspace_text','Read a small UTF-8 file and SHA256 for optimistic concurrency.',{path:relative},['path']);
     add('search_device_workspace_text','Bounded literal search within the selected dedicated workspace.',{path:relative,query:{type:'string'}},['path','query']);
-    add('request_device_text_write','Propose creation or replacement of a small TXT/MD/CSV/TSV file. Does not write the file until a local user approves on the target device. For replacement provide the current SHA256.',{operation:{type:'string',enum:['create','replace']},path:relative,content:{type:'string'},expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['operation','path','content'],false);
+    add('request_device_text_write','Propose creation or replacement of a small TXT/MD/CSV/TSV file. Creation and replacement may execute immediately under scoped local preauthorization; replacement requires the current SHA256, otherwise it fails.',{operation:{type:'string',enum:['create','replace']},path:relative,content:{type:'string'},expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['operation','path','content'],false);
     add('get_device_operation_status','Get the status of your own proposed operation; a pending request is not an executed operation.',{request_id:{type:'string'}},['request_id']);
     if(desktop){
-      add('request_device_desktop_action','Propose opening the dedicated shared folder or Calculator (omit path), or capturing the primary screen to a new PNG (path required). The target user must locally approve. Capture may contain private content and requires extended file permission. Launch request is not confirmation of a visible app.',{action:{type:'string',enum:['open_workspace','open_calculator','capture_primary_screen']},path:{type:'string',description:'Only for capture_primary_screen: new relative .png filename. Omit for open_workspace or open_calculator.'}},['action'],false);
+      add('request_device_desktop_action','Propose opening the dedicated shared folder or Calculator (omit path), or capturing the primary screen to a new PNG (path required). Actions may execute immediately under scoped local preauthorization; otherwise local approval is required. Screen capture may contain private content and requires extended file permission and native OS screen access. Launch request is not confirmation of a visible app.',{action:{type:'string',enum:['open_workspace','open_calculator','capture_primary_screen']},path:{type:'string',description:'Only for capture_primary_screen: new relative .png filename. Omit for open_workspace or open_calculator.'}},['action'],false);
     }
     if(managed){
-      add('request_device_managed_task','Propose a fixed diagnostic subprocess requiring target-device local approval. A new .txt report path is optional: if omitted the server generates a unique filename. Never executes arbitrary commands.',{path:{type:'string',description:'Optional new relative .txt report filename; omit to generate one automatically'},task:{type:'string',enum:['performance_sample','system_inventory']}},['task'],false);
+      add('request_device_managed_task','Submit a fixed diagnostic subprocess. If the owner has preauthorized this client it queues directly; otherwise local approval is required. A new .txt report path is optional: if omitted the server generates a unique filename. Never executes arbitrary commands.',{path:{type:'string',description:'Optional new relative .txt report filename; omit to generate one automatically'},task:{type:'string',enum:['performance_sample','system_inventory']}},['task'],false);
       add('get_device_managed_task_status','Read the state of your own fixed diagnostic task.',{request_id:{type:'string'}},['request_id']);
       add('cancel_device_managed_task','Cancel your own pending or queued diagnostic task, or request termination of its running managed subprocess.',{request_id:{type:'string'}},['request_id'],false);
-      add('request_cross_device_text_copy','Propose copying a small UTF-8 TXT/MD/CSV/TSV file from the other device to this destination device. Source SHA256 must match. Destination local approval required; no overwrite.',{source_device_id:device,source:relative,path:relative,expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['source_device_id','source','path','expected_sha256'],false);
+      add('request_cross_device_text_copy','Propose copying a small UTF-8 TXT/MD/CSV/TSV file from the other device to this destination device. Source SHA256 must match. Destination local preauthorization or approval required; no overwrite.',{source_device_id:device,source:relative,path:relative,expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['source_device_id','source','path','expected_sha256'],false);
     }
     if(extended){
       add('get_device_binary_info','Get size and SHA256 of a supported non-executable document or image in the dedicated workspace (up to 8 MiB).',{path:relative},['path']);
       add('read_device_binary_chunk','Read up to 24 KiB as base64 with an expected SHA256. Use exact nextOffset to continue; not a downloadable attachment.',{path:relative,offset:{type:'integer',minimum:0},expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['path','offset','expected_sha256']);
       add('cancel_device_operation','Cancel only your own still-pending operation. Does not cancel an already executing operation.',{request_id:{type:'string'}},['request_id'],false);
       add('list_device_operation_history','Return up to 50 of your own completed, denied, cancelled or failed operations; no file contents.',{limit:{type:'integer',minimum:1,maximum:50}},['limit']);
-      add('request_device_binary_copy','Propose an approved same-device, non-overwriting document/image copy, with identical extension and source SHA256. Up to 8 MiB.',{source:relative,path:relative,expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['source','path','expected_sha256'],false);
+      add('request_device_binary_copy','Submit a same-device non-overwriting document/image copy under local preauthorization or approval, with identical extension and source SHA256. Up to 8 MiB.',{source:relative,path:relative,expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['source','path','expected_sha256'],false);
     }
     if(advanced){
       add('get_device_live_metrics','Sample CPU, memory, disk and available GPU telemetry. Unsupported readings are null or empty, not zero.',{},[]);
       add('list_device_processes','List top processes by resident memory; names and IDs only, no arguments or environment.',{limit:{type:'integer',minimum:1,maximum:50}},['limit']);
       add('list_device_installed_apps','List registered applications and available versions; no installation paths or product keys.',{limit:{type:'integer',minimum:1,maximum:100}},['limit']);
-      add('request_device_action','Propose a directory creation, non-overwriting text copy, or fixed diagnostic report. Requires target-device local approval. No shell, delete, install, or arbitrary executable.',{operation:{type:'string',enum:['mkdir','copy','diagnostic_report']},path:relative,source:relative,expected_sha256:{type:'string'},task:{type:'string',enum:['metrics','processes','apps']}},['operation','path'],false);
+      add('request_device_action','Propose a directory creation, non-overwriting text copy, or fixed diagnostic report. Requires target-device local preauthorization or approval. No shell, delete, install, or arbitrary executable.',{operation:{type:'string',enum:['mkdir','copy','diagnostic_report']},path:relative,source:relative,expected_sha256:{type:'string'},task:{type:'string',enum:['metrics','processes','apps']}},['operation','path'],false);
     }
   }
   if(typeof workspace!=='string'||!path.isAbsolute(workspace))throw Error('An absolute dedicated workspace is required');
@@ -151,9 +151,11 @@ export async function createGateway({workspace, tokens, port=0, devices, workspa
             }
             try{
               const result=await workspaceRouter(device_id,actor,operations[params.name],args);
-              if(isManaged||isDesktop)audit('proposal_created_'+(isManaged?'managed':'desktop')+'_'+device_id,actor);
+              if(result.authorizationMode==='preauthorized')audit('direct_'+(isManaged?'managed':isDesktop?'desktop':'workspace')+'_'+device_id,actor);
+              else if(isManaged||isDesktop)audit('proposal_created_'+(isManaged?'managed':'desktop')+'_'+device_id,actor);
               return response(JSON.stringify(result));
             }catch(e){
+              if(e?.message==='Direct operation rate limited')return response(JSON.stringify({error:'rate_limited',message:'Direct operation limit reached; retry after one minute.',retryable:true}),true);
               if(isManaged||isDesktop){
                 // Only fixed, non-sensitive classifications; never log arguments, paths, or raw errors.
                 const map={'Approval queue busy':['approval_busy','Approval queue busy; try again shortly.'],'Too many pending requests':['approval_limit','Too many pending requests; review or cancel existing requests.'],'Approval history capacity reached':['history_limit','Approval history capacity reached.'],'Destination exists':['destination_exists','Choose a new filename or omit the report path.'],'Device offline or unknown':['device_offline','Target device is offline.'],'Device workspace operation denied or unavailable':['device_rejected','Target device rejected the proposal. Check local queue or service status.']};

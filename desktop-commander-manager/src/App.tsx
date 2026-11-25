@@ -37,7 +37,7 @@ import type {
   TunnelInstance,
 } from "./types";
 
-type Page = "dashboard" | "tunnels" | "diagnostics" | "credentials" | "logs" | "settings";
+type Page = "dashboard" | "tunnels" | "diagnostics" | "credentials" | "logs" | "settings" | "clients";
 
 const pageLabels: Record<Page, string> = {
   dashboard: "总览",
@@ -46,6 +46,7 @@ const pageLabels: Record<Page, string> = {
   credentials: "凭据管理",
   logs: "运行日志",
   settings: "设置",
+  clients: "AI 客户端",
 };
 
 const navItems: { id: Page; icon: typeof LayoutDashboard; label: string }[] = [
@@ -54,6 +55,7 @@ const navItems: { id: Page; icon: typeof LayoutDashboard; label: string }[] = [
   { id: "diagnostics", icon: Activity, label: "诊断中心" },
   { id: "credentials", icon: LockKeyhole, label: "凭据管理" },
   { id: "logs", icon: Terminal, label: "运行日志" },
+  { id: "clients", icon: Command, label: "AI 客户端" },
   { id: "settings", icon: SettingsIcon, label: "设置" },
 ];
 
@@ -561,6 +563,27 @@ function App() {
             <>
               <section className="welcome-row"><div><h2>运行日志</h2><p>按隧道配置查看启动输出和错误信息，敏感字段会进行脱敏。</p></div><button className="button button-danger-outline" onClick={() => void clearLogs()} disabled={!selectedProfile}><Trash2 size={15} />清空日志</button></section>
               <div className="panel-card log-card"><div className="log-toolbar"><select className="field-input log-select" value={selectedProfileId} onChange={(event) => setSelectedProfileId(event.target.value)}><option value="">选择隧道配置</option>{bootstrap.profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select><div className="search-input"><Search size={16} /><input value={logQuery} onChange={(event) => setLogQuery(event.target.value)} placeholder="搜索日志内容…" /></div><button className="button button-secondary" onClick={exportLogs} disabled={logLines.length === 0}><ArrowDownToLine size={15} />导出</button><button className="icon-button" onClick={() => void refreshLogs(selectedProfileId, logQuery)}><RefreshCw size={16} /></button></div><div className="log-output">{logLines.length ? logLines.map((line, index) => <div className="log-line" key={index}><span>{line.slice(0, 24)}</span><code>{line.slice(25)}</code></div>) : <div className="diagnostic-placeholder"><Terminal size={22} /><strong>暂无日志</strong><span>由管理器启动的隧道日志会显示在这里。</span></div>}</div><div className="log-footer"><span>{logLines.length} 条记录 · 最多显示最近 1000 条匹配记录</span><span>自动脱敏</span></div></div>
+            </>
+          )}
+
+          {page === "clients" && (
+            <>
+              <section className="welcome-row"><div><h2>多 AI 客户端连接</h2><p>本机标准 MCP 与 OpenAI 隧道并行，不共享平台凭据。</p></div></section>
+              <div className="panel-card settings-card">
+                <h3>ChatGPT</h3><p>使用原来的隧道管理页面和 OpenAI 凭据。</p>
+                <button className="button button-secondary" onClick={() => setPage("tunnels")}>管理 ChatGPT 隧道</button>
+              </div>
+              <div className="panel-card settings-card">
+                <h3>Claude Desktop / Claude Code / Gemini CLI / 其他本机 MCP 客户端</h3>
+                <p>在本机项目目录运行以下命令生成 stdio 配置，将 mcpServers 中的 desktop-commander-local 条目合并到客户端配置。使用本机账户权限，不要开启跳过工具确认。</p>
+                <div className="path-block"><span>项目目录</span><code>{selectedProfile?.projectRoot || bootstrap.settings.defaultProjectRoot || "请先设置项目目录"}</code></div>
+                <div className="path-block"><span>生成配置命令（在项目根目录运行）</span><code>node deploy/multi-client/local-config.mjs</code></div>
+                <p>Claude Code 和 Gemini CLI 可使用各自的 mcp add 命令注册，详细说明见 deploy/multi-client/README.md。</p>
+              </div>
+              <div className="panel-card settings-card">
+                <h3>Claude / Gemini 网页版 · OAuth 预览</h3>
+                <p>新版网页接入层提供 OAuth 发现、动态客户端注册、PKCE、一次性配对、刷新令牌及撤销授权。仍仅监听 127.0.0.1，提供专门共享目录的两个只读工具；公网 HTTPS 和真实账号接入尚未部署。</p><div className="path-block"><span>部署指南（项目目录）</span><code>deploy/multi-client/WEB-CONNECTORS.md</code></div><div className="path-block"><span>本机 OAuth 网关启动命令（需先配置环境）</span><code>node deploy/multi-client/web-gateway.mjs</code></div>
+              </div>
             </>
           )}
 

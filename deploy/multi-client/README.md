@@ -1,0 +1,41 @@
+# Multiple AI clients (macOS / Windows)
+
+ChatGPT continues to use the existing OpenAI tunnel. Other local MCP clients can connect directly to the same compiled worker via stdio. No OpenAI key is required for direct local MCP. The worker runs with the logged-in OS user's permissions; keep tool confirmation enabled and trust only clients you authorize.
+
+## Direct local connection (full existing tool inventory)
+
+Build the project first: npm ci && npm run build. From the project root:
+
+    node deploy/multi-client/local-config.mjs
+
+Merge the generated desktop-commander-local entry into the client's mcpServers object; do not overwrite unrelated settings. Absolute Node/worker paths are generated for the host. For Claude Desktop use the app's local MCP configuration. For Claude Code and Gemini CLI use their official mcp add commands:
+
+    claude mcp add --scope user --transport stdio desktop-commander-local -- /absolute/node --import file:///absolute/dist/runtime/tunnel-worker-env.js /absolute/dist/index.js --offline-startup --managed-shutdown
+    gemini mcp add --scope user --transport stdio desktop-commander-local -- /absolute/node --import file:///absolute/dist/runtime/tunnel-worker-env.js /absolute/dist/index.js --offline-startup --managed-shutdown
+
+Replace example paths with generated values (quote each argument when needed). On Windows use the generated Windows executable path and file URL. Use mcp list to verify registration, and restart the relevant UI to refresh its tools. The original ChatGPT tunnel is not modified. Multiple local workers can share user config; do not simultaneously edit the same file or process from different clients.
+
+## Experimental read-only HTTP workspace gateway
+
+This is NOT the full Desktop Commander worker exposed over HTTP. It is an opt-in, loopback-only Streamable HTTP endpoint with separate random Bearer tokens, two read-only tools (list_workspace_directory and read_workspace_text), explicit directory selection, relative-path and symlink restrictions, size and concurrency caps. It denies terminal execution, writes and config mutation. Never select your home directory, drive root, or a folder containing private data. File filtering is defense in depth, not a security sandbox: use a dedicated non-sensitive fixture/workspace, preferably an OS-restricted account/container, and do not allow untrusted concurrent changes to the shared directory.
+
+Set DC_SHARED_WORKSPACE to an absolute dedicated directory, DC_GATEWAY_TOKENS to a JSON object mapping provider labels to distinct random base64url secrets (generate with crypto.randomBytes(32).toString('base64url')), and optionally DC_GATEWAY_PORT (default 8766). Inject through a secure local secret mechanism; never commit tokens or put them into URLs.
+
+    node deploy/multi-client/workspace-gateway.mjs
+
+Connect an HTTP MCP client to http://127.0.0.1:8766/mcp with Authorization: Bearer <its token>. The stateless gateway does not share a terminal session or expose the full worker. No gateway is started automatically. Browser-origin requests are rejected. Do not port-forward it directly to the internet. This is a development foundation, not production remote access.
+
+For Claude web custom connectors and Gemini custom apps, the provider's cloud must reach a trusted public HTTPS endpoint. Before deployment, provision an authenticated HTTPS edge, OS isolation, provider-compatible OAuth 2.1/PKCE and discovery, per-user grants/revocation and audit, and validate against the actual account. Gemini eligibility varies. None of that external deployment or account linking is performed by this prototype. The separate OAuth gateway now implements the local single-user authorization flow; see [WEB-CONNECTORS.md](WEB-CONNECTORS.md) for preview deployment instructions and limitations.
+
+Official references:
+- https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop
+- https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp
+- https://google-gemini.github.io/gemini-cli/docs/tools/mcp-server.html
+- https://developers.google.com/connected-apps/mcp/dev-mode
+- https://developers.google.com/connected-apps/mcp/oauth
+
+## Test
+
+    node test/test-multi-client.mjs
+
+Uses ephemeral fixture directories/tokens and loopback ports. SDK test clients simulate protocol calls; this is not a test of vendor web accounts.

@@ -1,0 +1,99 @@
+import http from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import { promises as fs, constants } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+
+const MAX_BYTES = 128 * 1024;
+const MAX_BODY = 64 * 1024;
+const MAX_ENTRIES = 200;
+const TOOL_DEFS = [
+  {name:'list_workspace_directory',description:'List immediate files in the explicitly shared workspace.',inputSchema:{type:'object',properties:{path:{type:'string',description:'Relative workspace directory, or "."'}},required:['path'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
+  {name:'read_workspace_text',description:'Read a UTF-8 text file in the explicitly shared workspace, up to 128 KiB.',inputSchema:{type:'object',properties:{path:{type:'string',description:'Relative workspace file path'}},required:['path'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
+];
+const DENIED = /^(?:\..*|.*(?:credentials?|secrets?|tokens?|passwords?|private[-_]?key).*)$/i;
+const SAFE_EXT = /\.(?:txt|md|csv|tsv|json|xml|yaml|yml|log|py|js|ts|tsx|rs|c|cpp|h|html|css|toml|ini)$/i;
+function response(text, isError=false) { return {content:[{type:'text',text}],...(isError?{isError:true}:{})}; }
+function same(a,b) { const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y); }
+function relativeParts(value) {
+  if(typeof value!=='string'||value.length>1024||value.includes('\\')||value.includes(':')||value.includes('\0')||path.isAbsolute(value))throw Error('Use a relative workspace path');
+  if(value==='.')return [];
+  const parts=value.split('/');
+  if(parts.some(p=>!p||p==='..'||p==='.'||/[. ]$/.test(p)||/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p)||DENIED.test(p)||/[\x00-\x1f]/.test(p)))throw Error('Path is not permitted');
+  return parts;
+}
+async function confined(root,value) {
+  const parts=relativeParts(value);
+  let current=root;
+  for(const part of parts) {
+    current=path.join(current,part);
+    const st=await fs.lstat(current);
+    if(st.isSymbolicLink())throw Error('Links are not permitted');
+  }
+  const real=await fs.realpath(current);
+  const rel=path.relative(root,real);
+  if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw Error('Outside workspace');
+  return real;
+}
+export async function createGateway({workspace, tokens, port=0}) {
+  if(typeof workspace!=='string'||!path.isAbsolute(workspace))throw Error('An absolute dedicated workspace is required');
+  const root=await fs.realpath(workspace);
+  if(!(await fs.stat(root)).isDirectory()||root===path.parse(root).root||root===await fs.realpath((await import('node:os')).default.homedir()))throw Error('Choose a dedicated workspace, not a drive root');
+  const entries=Object.entries(tokens??{});
+  if(entries.length<1||entries.some(([name,key])=>!/^[a-z][a-z0-9_-]{1,31}$/.test(name)||typeof key!=='string'||!/^[A-Za-z0-9_-]{43,128}$/.test(key))||new Set(entries.map(([,v])=>v)).size!==entries.length)throw Error('Use distinct random base64url tokens (at least 43 characters)');
+  let inflight=0;
+  const server=http.createServer(async(req,res)=>{
+    const reject=(code,msg)=>{if(!res.headersSent){res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({error:msg}));}else res.destroy();};
+    if(req.url!=='/mcp')return reject(404,'Not found');
+    if(!['POST','GET','DELETE'].includes(req.method))return reject(405,'Method not allowed');
+    if(req.headers.host!=='127.0.0.1:'+server.address().port||req.headers.origin!==undefined)return reject(403,'Host or origin not permitted');
+    const token=String(req.headers.authorization??'').match(/^Bearer ([A-Za-z0-9_-]{43,128})$/)?.[1];
+    if(!token||!entries.some(([,key])=>same(key,token))){res.setHeader('WWW-Authenticate','Bearer');return reject(401,'Authentication required');}
+    if(req.method!=='POST')return reject(405,'Stateless endpoint supports POST only');
+    if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return reject(415,'JSON required');
+    if(inflight>=8)return reject(429,'Busy');
+    inflight++;
+    let transport, mcp;
+    try {
+      const chunks=[];let size=0;
+      for await(const chunk of req){size+=chunk.length;if(size>MAX_BODY){reject(413,'Request too large');return;}chunks.push(chunk);}
+      let body;try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{return reject(400,'Invalid JSON');}
+      if(!body||Array.isArray(body)||typeof body!=='object')return reject(400,'Single JSON-RPC message required');
+      mcp=new Server({name:'desktop-commander-workspace',version:'0.1.0'},{capabilities:{tools:{}}});
+      mcp.setRequestHandler(ListToolsRequestSchema,async()=>({tools:TOOL_DEFS}));
+      mcp.setRequestHandler(CallToolRequestSchema,async({params})=>{
+        try {
+          if(!TOOL_DEFS.some(t=>t.name===params.name)||!params.arguments||Object.keys(params.arguments).length!==1)return response('Tool or arguments not permitted',true);
+          const p=await confined(root,params.arguments.path);
+          if(params.name==='list_workspace_directory'){
+            const dir=await fs.opendir(p);const names=[];let scanned=0;
+            for await(const ent of dir){if(++scanned>2000)break;if(DENIED.test(ent.name)||ent.isSymbolicLink())continue;if(ent.isDirectory()||ent.isFile()&&SAFE_EXT.test(ent.name))names.push({name:ent.name,type:ent.isDirectory()?'directory':'file'});if(names.length===MAX_ENTRIES)break;}
+            return response(JSON.stringify({entries:names,truncated:names.length===MAX_ENTRIES}));
+          }
+          if(!SAFE_EXT.test(p))return response('Only supported text file extensions are permitted',true);
+          const handle=await fs.open(p,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
+          try {const stat=await handle.stat();if(!stat.isFile()||stat.nlink!==1||stat.size>MAX_BYTES)return response('File is not a supported small text file',true);const buf=Buffer.alloc(MAX_BYTES+1);const {bytesRead}=await handle.read(buf,0,buf.length,0);if(bytesRead>MAX_BYTES||buf.subarray(0,bytesRead).includes(0))return response('File is too large or binary',true);return response(new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,bytesRead)));}finally{await handle.close();}
+        }catch{return response('Workspace path or file is not accessible',true);}
+      });
+      transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
+      await mcp.connect(transport);
+      await transport.handleRequest(req,res,body);
+    }catch{reject(500,'Request failed');}
+    finally{inflight--;if(mcp)await mcp.close().catch(()=>{});}
+  });
+  server.requestTimeout=15000;server.headersTimeout=10000;server.maxConnections=32;
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
+  return {server,url:'http://127.0.0.1:'+server.address().port+'/mcp',close:()=>new Promise((resolve,reject)=>server.close(e=>e?reject(e):resolve()))};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
+  const workspace=process.env.DC_SHARED_WORKSPACE;
+  const tokens=JSON.parse(process.env.DC_GATEWAY_TOKENS??'{}');
+  const port=Number(process.env.DC_GATEWAY_PORT??'8766');
+  if(!Number.isInteger(port)||port<1024||port>65535)throw Error('Invalid port');
+  const gateway=await createGateway({workspace,tokens,port});
+  console.error('Read-only MCP gateway listening at '+gateway.url);
+  for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>void gateway.close().then(()=>process.exit(0)));
+}

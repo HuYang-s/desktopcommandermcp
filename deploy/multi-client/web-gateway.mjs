@@ -1,0 +1,208 @@
+import express from 'express';
+import http from 'node:http';
+import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { mcpAuthRouter, createOAuthMetadata } from '@modelcontextprotocol/sdk/server/auth/router.js';
+import { InvalidClientMetadataError, InvalidGrantError, InvalidRequestError, InvalidScopeError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { createGateway } from './workspace-gateway.mjs';
+
+const scope = 'mcp';
+const nonce = () => randomBytes(32).toString('base64url');
+const hash = value => createHash('sha256').update(value).digest('hex');
+const equal = (a,b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a),Buffer.from(b));
+const safeString = value => typeof value === 'string' && value.length <= 2048;
+const sec = () => Math.floor(Date.now()/1000);
+const esc = v => String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const validCallback = v => {
+  if(!safeString(v))return false;
+  let u;try{u=new URL(v);}catch{return false;}
+  if(u.protocol!=='https:'||u.port||u.username||u.password||u.hash||u.search)return false;
+  if(u.hostname==='claude.ai')return u.pathname==='/api/mcp/auth_callback';
+  return /^oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com$/.test(u.hostname)&&/^\/[ra]\/[A-Za-z0-9_-]+$/.test(u.pathname);
+};
+
+export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{}, accessSeconds=900, refreshSeconds=7*86400}) {
+  const clients=new Map(), pending=new Map(), codes=new Map(), access=new Map(), refresh=new Map();
+  const prune=()=>{for(const map of [pending,codes,access,refresh])for(const [k,v] of map)if(v.expires<=sec())map.delete(k);};
+  const audience = url => {if(url&&url.href!==resource.href)throw new InvalidGrantError('Resource does not match this MCP endpoint');};
+  const scopes = xs => {if(xs?.some(x=>x!==scope))throw new InvalidScopeError('Only mcp read-only access is supported');return [scope];};
+  const codeRecord=(client,code)=>{prune();if(!safeString(code))throw new InvalidGrantError('Invalid code');const v=codes.get(hash(code));if(!v||v.clientId!==client.client_id)throw new InvalidGrantError('Invalid or expired code');return v;};
+  const issue=(client,grant,refreshToken)=>{
+    prune();
+    if(access.size>=512||refresh.size>=128)throw new InvalidGrantError('Grant capacity reached; revoke old grants');
+    const accessToken=nonce(), rt=refreshToken??nonce();
+    if(!refreshToken)refresh.set(hash(rt),{clientId:client.client_id,grant,expires:sec()+refreshSeconds});
+    access.set(hash(accessToken),{clientId:client.client_id,grant,expires:sec()+accessSeconds});
+    audit('token_issued',client.client_id);
+    return {access_token:accessToken,token_type:'Bearer',expires_in:accessSeconds,refresh_token:rt,scope};
+  };
+  const provider={
+    clientsStore:{
+      getClient:id=>clients.get(id),
+      registerClient:client=>{
+        if(clients.size>=64)throw new InvalidClientMetadataError('Client registration capacity reached');
+        if(!Array.isArray(client.redirect_uris)||!client.redirect_uris.length||client.redirect_uris.length>6||!client.redirect_uris.every(validCallback))throw new InvalidClientMetadataError('Only registered Claude and Google callback URLs are accepted');
+        if(!['none','client_secret_post'].includes(client.token_endpoint_auth_method??'client_secret_post'))throw new InvalidClientMetadataError('Unsupported token endpoint authentication method');
+        if(client.grant_types?.some(t=>!['authorization_code','refresh_token'].includes(t))||client.response_types?.some(t=>t!=='code'))throw new InvalidClientMetadataError('Unsupported grant or response type');
+        clients.set(client.client_id,client);audit('client_registered',client.client_id);return client;
+      }
+    },
+    async authorize(client,params,res){
+      prune();audience(params.resource);scopes(params.scopes);
+      if(!/^[A-Za-z0-9_-]{43}$/.test(params.codeChallenge)||!client.redirect_uris.includes(params.redirectUri)||!validCallback(params.redirectUri)||params.state!==undefined&&!safeString(params.state))throw new InvalidRequestError('Invalid authorization request');
+      if(pending.size>=64)throw new InvalidRequestError('Too many pending requests');
+      const ticket=nonce();pending.set(hash(ticket),{clientId:client.client_id,params,expires:sec()+300});
+      const platform=params.redirectUri.startsWith('https://claude.ai/')?'Claude':'Gemini';
+      res.status(200).type('html').send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Desktop Commander 授权</title><style>body{font:16px system-ui;max-width:520px;margin:64px auto;padding:24px}input,button{font:inherit;padding:10px;margin:8px 0;width:100%;box-sizing:border-box}</style><h1>授权 '+esc(platform)+'</h1><p>仅允许读取专门共享的工作区。不能运行终端命令、修改文件或访问其他目录。</p><p>在本机管理端生成一次性配对码，然后在此输入。不要使用你的 Google 或 Claude 密码。</p><form method="post" action="/consent"><input type="hidden" name="ticket" value="'+esc(ticket)+'"><label>一次性配对码<input type="password" name="pairing" required autocomplete="off" maxlength="128"></label><button type="submit">同意只读访问</button></form><p>关闭此页面可取消授权。</p></html>');
+    },
+    async challengeForAuthorizationCode(client,code){return codeRecord(client,code).params.codeChallenge;},
+    async exchangeAuthorizationCode(client,code,_verifier,redirect,resourceUrl){
+      const v=codeRecord(client,code);audience(resourceUrl);
+      if(redirect!==v.params.redirectUri)throw new InvalidGrantError('Redirect URI mismatch');
+      codes.delete(hash(code));return issue(client,nonce());
+    },
+    async exchangeRefreshToken(client,token,requestedScopes,resourceUrl){
+      prune();audience(resourceUrl);scopes(requestedScopes);
+      const v=safeString(token)?refresh.get(hash(token)):null;
+      if(!v||v.clientId!==client.client_id)throw new InvalidGrantError('Invalid refresh token');
+      // Google persistent linking expects the same refresh token; fixed maximum lifetime.
+      return issue(client,v.grant,token);
+    },
+    async verifyAccessToken(token){
+      prune();const v=safeString(token)?access.get(hash(token)):null;
+      if(!v)throw new InvalidTokenError('Invalid or expired access token');
+      return {token,clientId:v.clientId,scopes:[scope],expiresAt:v.expires,resource};
+    },
+    async revokeToken(client,request){
+      if(!safeString(request.token))return;
+      const v=access.get(hash(request.token))??refresh.get(hash(request.token));
+      if(!v||v.clientId!==client.client_id)return;
+      for(const map of [access,refresh])for(const [k,x] of map)if(x.grant===v.grant)map.delete(k);
+      audit('grant_revoked',client.client_id);
+    }
+  };
+  const consent=async(req,res)=>{
+    prune();const {ticket,pairing}=req.body??{};
+    if(!safeString(ticket)||!safeString(pairing))return res.status(400).send('Invalid consent');
+    const record=pending.get(hash(ticket));
+    if(!record)return res.status(400).send('Authorization request expired');
+    if(!await consumePairing(pairing))return res.status(403).send('Invalid or expired pairing code');
+    if(pending.get(hash(ticket))!==record)return res.status(409).send('Authorization request already consumed');
+    pending.delete(hash(ticket));
+    const code=nonce();codes.set(hash(code),{...record,expires:sec()+120});
+    const redirect=new URL(record.params.redirectUri);redirect.searchParams.set('code',code);
+    if(record.params.state!==undefined)redirect.searchParams.set('state',record.params.state);
+    audit('consent_granted',record.clientId);return res.redirect(303,redirect.href);
+  };
+  return {provider,consent};
+}
+
+// The pairing file is created by the local administrator and atomically claimed
+// before validation. No remote endpoint can mint a pairing code.
+export async function privateStateDirectory(directory,workspace){
+  if(!directory||!path.isAbsolute(directory))throw Error('Use an absolute private state directory');
+  await fs.mkdir(directory,{recursive:true,mode:0o700});
+  const raw=await fs.lstat(directory);
+  if(!raw.isDirectory()||raw.isSymbolicLink())throw Error('State directory must be a real directory');
+  const real=await fs.realpath(directory);
+  if(process.platform!=='win32'&&(raw.mode&0o077)!==0)throw Error('State directory permissions must be 0700');
+  if(process.platform!=='win32'&&typeof process.getuid==='function'&&raw.uid!==process.getuid())throw Error('State directory must belong to the current user');
+  if(workspace){
+    const shared=await fs.realpath(workspace);
+    const inside=(a,b)=>{const rel=path.relative(a,b);return rel===''||(!rel.startsWith('..'+path.sep)&&rel!=='..'&&!path.isAbsolute(rel));};
+    if(inside(shared,real)||inside(real,shared))throw Error('State and shared workspace must be separate directories');
+  }
+  return real;
+}
+
+export async function mintPairing(directory){
+  directory=await privateStateDirectory(directory);
+  const code=nonce(),target=path.join(directory,'pairing.json'),temp=target+'.'+nonce();
+  await fs.writeFile(temp,JSON.stringify({hash:hash(code),expires:sec()+600}),{mode:0o600,flag:'wx'});
+  await fs.rename(temp,target);
+  return code;
+}
+export function filePairingConsumer(directory){
+  return async code=>{
+    if(!/^[A-Za-z0-9_-]{43}$/.test(code))return false;
+    const target=path.join(directory,'pairing.json'),claim=target+'.claim-'+nonce();
+    // Do not consume a correct code for an invalid guess.
+    try{
+      const first=JSON.parse(await fs.readFile(target,'utf8'));
+      if(first.expires<=sec()||!equal(first.hash,hash(code)))return false;
+      await fs.rename(target,claim);
+      const claimed=JSON.parse(await fs.readFile(claim,'utf8'));
+      return claimed.expires>sec()&&equal(claimed.hash,hash(code));
+    }catch{return false;}finally{await fs.unlink(claim).catch(()=>{});}
+  };
+}
+export async function createWebGateway({workspace,publicOrigin,port=0,consumePairing,audit=()=>{}}){
+  const issuer=new URL(publicOrigin);
+  if(issuer.port&&issuer.protocol==='https:'&&issuer.port!=='443')throw Error('Public HTTPS must use standard port 443');
+  if(issuer.pathname!=='/'||issuer.search||issuer.hash||issuer.username||issuer.password||!(issuer.protocol==='https:'||issuer.protocol==='http:'&&issuer.hostname==='127.0.0.1'))throw Error('Use a canonical HTTPS origin (loopback HTTP only for local tests)');
+  const resource=new URL('/mcp',issuer), metadataUrl=new URL('/.well-known/oauth-protected-resource/mcp',issuer);
+  const backendToken=nonce();
+  const backend=await createGateway({workspace,tokens:{web_gateway:backendToken}});
+  const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
+  const auth=makeAuthorization({issuer,resource,consumePairing,audit});
+  const options={provider:auth.provider,issuerUrl:issuer,resourceServerUrl:resource,scopesSupported:[scope],resourceName:'Desktop Commander read-only workspace'};
+  let active=0, consentAttempts=0, consentWindow=sec(), server;
+  app.use((req,res,next)=>{
+    res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",'X-Frame-Options':'DENY'});
+    const local='127.0.0.1:'+server?.address()?.port;
+    if(req.headers.host!==issuer.host&&req.headers.host!==local)return res.status(403).json({error:'invalid_host'});
+    if(req.headers.origin&&req.headers.origin!==issuer.origin)return res.status(403).json({error:'invalid_origin'});
+    if(Number(req.headers['content-length']??0)>65536)return res.status(413).json({error:'request_too_large'});
+    next();
+  });
+  app.get('/healthz',(_req,res)=>res.json({status:'ok',mode:'read-only'}));
+  app.get('/.well-known/oauth-protected-resource',(_req,res)=>res.json({resource:resource.href,authorization_servers:[issuer.href],scopes_supported:[scope],bearer_methods_supported:['header']}));
+  app.get('/.well-known/openid-configuration',(_req,res)=>res.json(createOAuthMetadata(options)));
+  app.post('/consent',express.urlencoded({extended:false,limit:'4kb'}),async(req,res)=>{
+    if(sec()-consentWindow>=60){consentWindow=sec();consentAttempts=0;}
+    if(++consentAttempts>30)return res.status(429).send('Too many attempts');
+    if(req.headers.origin!==issuer.origin)return res.status(403).send('Invalid consent origin');
+    await auth.consent(req,res);
+  });
+  app.use(mcpAuthRouter(options));
+  app.all('/mcp',async(req,res)=>{
+    const fail=()=>{res.set('WWW-Authenticate','Bearer resource_metadata="'+metadataUrl.href+'", scope="mcp"');return res.status(401).json({error:'invalid_token'});};
+    const token=String(req.headers.authorization??'').match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];let identity;
+    try{identity=await auth.provider.verifyAccessToken(token);}catch{return fail();}
+    if(req.method!=='POST')return res.status(405).set('Allow','POST').end();
+    if(!req.is('application/json'))return res.status(415).json({error:'json_required'});
+    if(active>=8)return res.status(429).json({error:'busy'});active++;
+    try{
+      const chunks=[];let bytes=0;for await(const c of req){bytes+=c.length;if(bytes>65536)return res.status(413).json({error:'request_too_large'});chunks.push(c);}
+      const body=Buffer.concat(chunks);
+      let operation;try{operation=JSON.parse(body.toString('utf8'));}catch{return res.status(400).json({error:'invalid_json'});}
+      if(!operation||Array.isArray(operation)||typeof operation!=='object')return res.status(400).json({error:'invalid_request'});
+      const method=['initialize','notifications/initialized','tools/list','tools/call','ping'].includes(operation.method)?operation.method:'other';
+      audit('mcp_'+method,identity.clientId);
+      const upstream=await fetch(backend.url,{method:'POST',headers:{Authorization:'Bearer '+backendToken,'Content-Type':'application/json',Accept:'application/json, text/event-stream',...(req.headers['mcp-protocol-version']?{'MCP-Protocol-Version':String(req.headers['mcp-protocol-version'])}:{})},body,signal:AbortSignal.timeout(10000)});
+      res.status(upstream.status);const ct=upstream.headers.get('content-type');if(ct)res.set('Content-Type',ct);
+      res.send(Buffer.from(await upstream.arrayBuffer()));
+    }catch{if(!res.headersSent)res.status(502).json({error:'gateway_unavailable'});else res.end();}
+    finally{active--;}
+  });
+  app.use((_req,res)=>res.status(404).json({error:'not_found'}));
+  app.use((_err,_req,res,_next)=>res.status(400).json({error:'invalid_request'}));
+  server=http.createServer(app);server.requestTimeout=15000;server.headersTimeout=10000;server.maxConnections=64;
+  try{await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});}
+  catch(e){await backend.close();throw e;}
+  return {server,url:'http://127.0.0.1:'+server.address().port,resource:resource.href,close:async()=>{await new Promise(r=>server.close(r));await backend.close();}};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
+  const directory=await privateStateDirectory(process.env.DC_WEB_STATE_DIR,process.env.DC_SHARED_WORKSPACE);
+  if(process.argv[2]==='pair'){console.log(await mintPairing(directory));}
+  else{
+    const workspace=process.env.DC_SHARED_WORKSPACE,publicOrigin=process.env.DC_WEB_PUBLIC_ORIGIN;
+    const port=Number(process.env.DC_WEB_PORT??'8767');
+    if(!Number.isInteger(port)||port<1024||port>65535)throw Error('Invalid port');
+    const gateway=await createWebGateway({workspace,publicOrigin,port,consumePairing:filePairingConsumer(directory),audit:(event,client)=>console.error(JSON.stringify({time:new Date().toISOString(),event,client}))});
+    console.error('Web MCP origin configured: '+gateway.resource+' (loopback listener only)');
+    for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void gateway.close().then(()=>process.exit(0)));
+  }
+}

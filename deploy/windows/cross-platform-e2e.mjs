@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { matchesToolInventory } from '../desktop-commander-tool-inventory.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -86,7 +87,7 @@ const pids=new Set();
 try{
   const h=await connect('cross-platform-e2e-primary');
   await check('MCP handshake and tool schemas',async()=>{
-    assert.equal(h.tools.length,25);
+    assert(matchesToolInventory(h.tools.map(t => t.name)), 'Unexpected Desktop Commander tool inventory');
     assert(h.tools.every(t=>t.inputSchema?.type==='object'));
     report.toolSchemas=h.tools.map(t=>({name:t.name,inputSchema:t.inputSchema}));
     return {tools:h.tools.map(t=>t.name),handshakeMs:h.record.handshakeMs,readyMs:h.record.readyMs};

@@ -1,13 +1,15 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory=$true)][ValidatePattern('^tunnel_[A-Za-z0-9_-]+$')][string]$TunnelId,
+    [Parameter(Mandatory=$true)][ValidatePattern('^tunnel_[A-Za-z0-9_-]{1,128}$')][string]$TunnelId,
     [string]$ProjectRoot = (Join-Path $PSScriptRoot '../..'),
     [string]$TunnelClient,
-    [switch]$ValidateOnly
+    [string]$NodePath,
+    [switch]$ValidateOnly,
+    [switch]$NonInteractive
 )
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path -LiteralPath $ProjectRoot).Path
-$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+$node = if ($NodePath) { (Get-Command $NodePath -CommandType Application -ErrorAction Stop).Source } else { (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source }
 $nodeVersion = & $node --version
 if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v(\d+\.\d+\.\d+)') { throw 'Unable to determine the Node.js version.' }
 if ([version]$Matches[1] -lt [version]'22.12.0') { throw 'Node.js 22.12 or later is required.' }
@@ -30,6 +32,8 @@ $profile = [ordered]@{
     log = @{ level = 'info'; format = 'json' }
     mcp = @{ commands = @(@{ channel = 'main'; command = $command }) }
 }
+& $node (Join-Path $project 'deploy/tunnel-launch-preflight.mjs')
+if ($LASTEXITCODE -ne 0) { throw 'Tunnel startup preflight failed.' }
 if ($ValidateOnly) {
     # Offline checks only. Never print a credential or start an internet tunnel.
     & $node --import $uri -e 'if(Object.keys(process.env).some(k=>/^CONTROL_PLANE_|^OPENAI_(API_KEY|ADMIN_KEY|ACCESS_TOKEN)$/i.test(k)))process.exit(1)'
@@ -49,11 +53,29 @@ $secret = $null
 $priorKey = [Environment]::GetEnvironmentVariable('CONTROL_PLANE_API_KEY', 'Process')
 try {
     [IO.File]::WriteAllText($profileFile, ($profile | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
-    $secret = Read-Host 'Enter your OpenAI tunnel runtime API key' -AsSecureString
+    . (Join-Path $PSScriptRoot 'tunnel-credential-store.ps1')
+    $secret = Get-DesktopCommanderTunnelApiKey -TunnelId $TunnelId
+    if ($null -ne $secret) {
+        Write-Host 'Loaded API key from Windows Credential Manager.'
+    } else {
+        if ($NonInteractive) { throw 'No saved API key. Run the credential manager interactively first.' }
+        Write-Host 'No saved API key was found for this tunnel.'
+        $secret = Read-Host 'Enter your OpenAI tunnel runtime API key' -AsSecureString
+        if ($null -eq $secret -or $secret.Length -eq 0) { throw 'API key required.' }
+        $saveChoice = Read-Host 'Save this key in Windows Credential Manager for future starts? [Y/n]'
+        if ($saveChoice -notmatch '^(?i:n|no)$') {
+            Save-DesktopCommanderTunnelApiKey -TunnelId $TunnelId -ApiKey $secret
+            Write-Host 'API key saved in Windows Credential Manager.'
+        }
+    }
+    if ($null -eq $secret -or $secret.Length -eq 0) { throw 'API key required.' }
     $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
-    try { $env:CONTROL_PLANE_API_KEY = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) }
+    try {
+        if ($secret.Length -gt 1280) { throw 'API key exceeds the Windows Credential Manager size limit.' }
+        [DesktopCommanderMcp.CredentialNative]::Validate($ptr, [uint32]($secret.Length * 2))
+        $env:CONTROL_PLANE_API_KEY = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
+    }
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
-    if ([string]::IsNullOrWhiteSpace($env:CONTROL_PLANE_API_KEY)) { throw 'API key required.' }
     & $client doctor --profile-file $profileFile --explain
     if ($LASTEXITCODE -ne 0) { throw "Tunnel doctor failed (exit $LASTEXITCODE)." }
     Write-Host 'Starting private MCP tunnel. Press Ctrl+C to stop.'

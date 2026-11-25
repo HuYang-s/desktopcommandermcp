@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { matchesToolInventory } from '../desktop-commander-tool-inventory.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -30,7 +31,7 @@ try {
  await fs.writeFile(path.join(test.home,'private-fixture.txt'),'DO_NOT_RETURN');
  const quote = value => '"' + value.replaceAll('\\', '/') + '"';
  const command = `${quote(process.execPath)} --import ${quote(pathToFileURL(path.join(repo,'dist/runtime/tunnel-worker-env.js')).href)} ${quote(path.join(repo,'dist/index.js'))} --offline-startup --managed-shutdown`;
- const env={...test.env}; for(const k of Object.keys(env)) if (/^(CONTROL_PLANE_|OPENAI_(API_KEY|ADMIN_KEY|ACCESS_TOKEN)$)/i.test(k)) delete env[k];
+ const env={...test.env}; for(const k of Object.keys(env)) if (/^CONTROL_PLANE_|^OPENAI_(API_KEY|ADMIN_KEY|ACCESS_TOKEN)$/i.test(k)) delete env[k];
  child=spawn(tunnel,['dev','proxy','--listen','127.0.0.1:0','--mcp-command',command,'--url-file',urlFile,'--health-url-file',healthFile,'--duration','90s','--readiness-timeout','15s','--print-json'],{env,stdio:['ignore','pipe','pipe']});
  child.on('exit',(code,signal)=>{childExited={code,signal};});child.on('error',e=>{error=e;});
  for(const [name,stream] of [['stdout',child.stdout],['stderr',child.stderr]])stream.on('data',buf=>{if(report.logs.length<100) report.logs.push({stream:name,text:buf.toString().slice(0,2000)});});
@@ -43,7 +44,7 @@ try {
  const transport=new StreamableHTTPClientTransport(new URL(endpoint));
  client=new Client({name:'cross-platform-tunnel-integration-test',version:'1.0.0'});const protocolErrors=[];client.onerror=e=>protocolErrors.push(String(e));
  await client.connect(transport,{timeout:15000});
- await check('HTTP MCP initialize and discovery through tunnel',async()=>{const {tools}=await client.listTools();assert.equal(tools.length,25);return {tools:tools.length,server:client.getServerVersion()};});
+ await check('HTTP MCP initialize and discovery through tunnel',async()=>{const {tools}=await client.listTools();const server=client.getServerVersion();assert.equal(server?.name,'desktop-commander');assert(matchesToolInventory(tools.map(tool=>tool.name)), 'Unexpected Desktop Commander tool inventory');return {tools:tools.length,server};});
  const f=path.join(workspace,'tunnel-proof.txt');
  await check('HTTP tunnel -> Desktop Commander file write and read',async()=>{await call('write_file',{path:f,content:'TUNNEL_PROOF_FIXTURE'});assert.equal(await fs.readFile(f,'utf8'),'TUNNEL_PROOF_FIXTURE');assert.match(await call('read_file',{path:f}),/TUNNEL_PROOF_FIXTURE/);return {bytes:(await fs.stat(f)).size};});
  await check('HTTP tunnel -> local terminal',async()=>{assert.match(await call('start_process',{command:process.platform === 'win32' ? 'Write-Output TUNNEL_TERMINAL_OK' : 'printf TUNNEL_TERMINAL_OK',timeout_ms:3000}),/TUNNEL_TERMINAL_OK/);return {localCommand:true};});

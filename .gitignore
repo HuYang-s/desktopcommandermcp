@@ -70,3 +70,21 @@ test-results/
 /windows-tunnel-results.json
 /cross-platform-e2e-results.json
 /cross-platform-tunnel-results.json
+
+# Tauri native build cache and generated schemas
+/desktop-commander-manager/src-tauri/target/
+/desktop-commander-manager/src-tauri/gen/
+/deploy/mac/mac-cloud-tunnel-config.yaml
+/deploy/mac/tunnel-client
+
+# Private manager runtime and build outputs (never publish live credentials)
+/desktop-commander-manager/node_modules/
+/desktop-commander-manager/dist/
+/desktop-commander-manager/src-tauri/*.local.json
+/desktop-commander-manager/src-tauri/*.local.yaml
+/desktop-commander-manager/src-tauri/*.local.yml
+*.credentials.yaml
+*-credentials.yaml
+/outputs/
+/windows-build-logs/
+/windows-release*/

@@ -19,13 +19,16 @@ export default async function runTests() {
     await transport.send({ jsonrpc: '2.0', id: 11, result: {} });
     transport.sendLog('info', 'resumed');
     await transport.send({ jsonrpc: '2.0', id: 12, result: {} });
-  `], { stdio: ['ignore', 'pipe', 'pipe'] });
+  `], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 });
   const done = once(child, 'close');
   let stderr = '';
   let output = '';
   try {
     // Until the producer reports its queue, do not consume its stdout.
-    const [ready] = await once(child.stderr, 'data');
+    const [ready] = await Promise.race([
+      once(child.stderr, 'data'),
+      done.then(([code, signal]) => { throw new Error(`Producer exited before reporting backpressure: ${code ?? signal}`); }),
+    ]);
     stderr += ready.toString();
     child.stderr.on('data', chunk => stderr += chunk);
     child.stdout.setEncoding('utf8');
@@ -39,7 +42,7 @@ export default async function runTests() {
     assert(frames.some(frame => frame.params?.data === 'resumed'));
     console.log(`✓ slow stdout: ${stats.pending} pending bytes, ${stats.dropped} dropped notifications, RSS ${Math.round(stats.rss / 1048576)} MiB, RPC replies preserved`);
   } finally {
-    if (child.exitCode === null) child.kill();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
   }
 
   const broken = spawn(process.execPath, ['--input-type=module', '-e', `
@@ -51,11 +54,18 @@ export default async function runTests() {
     transport.sendLog('info', 'closed pipe');
     await new Promise(resolve => setTimeout(resolve, 100));
     if (!transport.outputFailed) process.exitCode = 1;
-  `], { stdio: ['ignore', 'pipe', 'pipe'] });
+  `], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 });
   const brokenDone = once(broken, 'close');
-  await once(broken.stderr, 'data');
-  broken.stdout.destroy();
-  assert.deepEqual(await brokenDone, [0, null], 'closed stdout must not produce an unhandled EPIPE');
+  try {
+    await Promise.race([
+      once(broken.stderr, 'data'),
+      brokenDone.then(([code, signal]) => { throw new Error(`Broken-pipe producer exited before ready: ${code ?? signal}`); }),
+    ]);
+    broken.stdout.destroy();
+    assert.deepEqual(await brokenDone, [0, null], 'closed stdout must not produce an unhandled EPIPE');
+  } finally {
+    if (broken.exitCode === null && broken.signalCode === null) broken.kill();
+  }
   console.log('✓ closed stdout handled');
 }
 runIfMain(import.meta.url, runTests);

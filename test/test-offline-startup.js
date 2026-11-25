@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createTestEnv } from './helpers/test-env.js';
@@ -43,7 +43,7 @@ export default async function runTests() {
   `);
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: ['--import', guard, server, '--offline-startup'],
+    args: ['--import', pathToFileURL(guard).href, server, '--offline-startup'],
     env: { ...test.env, DESKTOP_COMMANDER_DISABLE_TELEMETRY: '0' },
     stderr: 'pipe',
   });

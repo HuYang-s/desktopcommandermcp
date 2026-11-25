@@ -2,6 +2,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import process from "node:process";
+import { write } from "node:fs";
 import { formatWithOptions } from "node:util";
 import type { LogLevel } from './utils/logger.js';
 import { formatLogData } from './utils/logger.js';
@@ -27,6 +28,8 @@ export class FilteredStdioServerTransport extends StdioServerTransport {
   private droppedMessages = 0;
   private pendingNotificationBytes = 0;
   private pendingNotifications = 0;
+  private pendingOutputBytes = 0;
+  private windowsOutputTail: Promise<void> = Promise.resolve();
   private droppedNotifications = 0;
   private outputFailed = false;
   private closed = false;
@@ -63,10 +66,45 @@ export class FilteredStdioServerTransport extends StdioServerTransport {
         reject(new Error('MCP stdout is closed'));
         return;
       }
-      this.originalStdoutWrite.call(process.stdout, serializeMessage(message), 'utf8', (error?: Error | null) => {
+      this.writeFrame(serializeMessage(message), (error?: Error | null) => {
         if (error) reject(error);
         else resolve();
       });
+    });
+  }
+
+  /** Windows pipe writes on process.stdout can block the event loop. Submit
+   * one asynchronous fd write at a time so protocol frames stay ordered and
+   * notification limits apply even when the peer stops reading.
+   */
+  private writeFrame(frame: string, callback: (error?: Error | null) => void) {
+    if (process.platform !== 'win32' || process.stdout.isTTY) {
+      this.originalStdoutWrite.call(process.stdout, frame, 'utf8', callback);
+      return;
+    }
+    const buffer = Buffer.from(frame, 'utf8');
+    this.pendingOutputBytes += buffer.length;
+    const pending = this.windowsOutputTail.then(async () => {
+      let offset = 0;
+      while (offset < buffer.length) {
+        const written = await new Promise<number>((resolve, reject) => {
+          write(process.stdout.fd, buffer, offset, buffer.length - offset, null, (error, bytesWritten) => {
+            if (error) reject(error);
+            else resolve(bytesWritten);
+          });
+        });
+        if (written <= 0) throw new Error('MCP stdout write made no progress');
+        offset += written;
+      }
+    });
+    this.windowsOutputTail = pending;
+    void pending.then(() => {
+      this.pendingOutputBytes -= buffer.length;
+      callback();
+    }, (error: Error) => {
+      this.pendingOutputBytes -= buffer.length;
+      this.onOutputError(error);
+      callback(error);
     });
   }
 
@@ -149,13 +187,13 @@ export class FilteredStdioServerTransport extends StdioServerTransport {
     if (this.closed || this.outputFailed || process.stdout.destroyed) return false;
     const bytes = Buffer.byteLength(frame);
     if (this.pendingNotifications >= MAX_PENDING_NOTIFICATIONS ||
-        Math.max(this.pendingNotificationBytes, process.stdout.writableLength) + bytes > MAX_PENDING_NOTIFICATION_BYTES) {
+        Math.max(this.pendingNotificationBytes, this.pendingOutputBytes, process.stdout.writableLength) + bytes > MAX_PENDING_NOTIFICATION_BYTES) {
       return false;
     }
     this.pendingNotifications++;
     this.pendingNotificationBytes += bytes;
     try {
-      this.originalStdoutWrite.call(process.stdout, frame, 'utf8', (error?: Error | null) => {
+      this.writeFrame(frame, (error?: Error | null) => {
         this.pendingNotifications--;
         this.pendingNotificationBytes -= bytes;
         if (error) this.onOutputError(error);

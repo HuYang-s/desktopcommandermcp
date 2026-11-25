@@ -41,9 +41,14 @@ try {
    const verifier=randomBytes(32).toString('base64url'),challenge=createHash('sha256').update(verifier).digest('base64url');
    const query=new URLSearchParams({client_id:c.client_id,redirect_uri:redirect,response_type:'code',code_challenge:challenge,code_challenge_method:'S256',state:'fixture-state',scope:'mcp',resource});
    const bad=new URLSearchParams(query);bad.set('resource','https://other.example/mcp');assert.equal((await get('/authorize?'+bad)).status,302);
-   r=await get('/authorize?'+query);assert.equal(r.status,200);const ticket=(await r.text()).match(/name="ticket" value="([^"]+)"/)[1];
+   r=await get('/authorize?'+query);assert.equal(r.status,200);
+   assert.equal(r.headers.get('referrer-policy'),'strict-origin');
+   assert(r.headers.get('content-security-policy').includes("form-action 'self' "+new URL(redirect).origin));
+   assert(!r.headers.get('content-security-policy').includes('evil.example'));
+   const ticket=(await r.text()).match(/name="ticket" value="([^"]+)"/)[1];
    const pairing=await mintPairing(state);
    assert.equal((await form('/consent',{ticket,pairing},{Origin:'https://evil.example'})).status,403);
+   assert.equal((await form('/consent',{ticket,pairing},{Origin:'null'})).status,403);
    assert.equal((await form('/consent',{ticket,pairing:'wrong'},{Origin:origin})).status,403);
    r=await form('/consent',{ticket,pairing},{Origin:origin});assert.equal(r.status,303);
    const callback=new URL(r.headers.get('location'));assert.equal(callback.origin+callback.pathname,redirect);assert.equal(callback.searchParams.get('state'),'fixture-state');

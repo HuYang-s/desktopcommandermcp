@@ -55,6 +55,12 @@ export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{
       if(pending.size>=64)throw new InvalidRequestError('Too many pending requests');
       const ticket=nonce();pending.set(hash(ticket),{clientId:client.client_id,params,expires:sec()+300});
       const platform=params.redirectUri.startsWith('https://claude.ai/')?'Claude':'Gemini';
+      // no-referrer on an HTML form document can turn its POST Origin into
+      // "null" even for a same-origin form. Use strict-origin, which retains
+      // only the origin (never the OAuth query string). Allow the validated
+      // callback origin for the form's redirect, not arbitrary destinations.
+      res.set('Referrer-Policy','strict-origin');
+      res.set('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' "+new URL(params.redirectUri).origin+"; frame-ancestors 'none'");
       res.status(200).type('html').send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Desktop Commander 授权</title><style>body{font:16px system-ui;max-width:520px;margin:64px auto;padding:24px}input,button{font:inherit;padding:10px;margin:8px 0;width:100%;box-sizing:border-box}</style><h1>授权 '+esc(platform)+'</h1><p>仅允许读取专门共享的工作区。不能运行终端命令、修改文件或访问其他目录。</p><p>在本机管理端生成一次性配对码，然后在此输入。不要使用你的 Google 或 Claude 密码。</p><form method="post" action="/consent"><input type="hidden" name="ticket" value="'+esc(ticket)+'"><label>一次性配对码<input type="password" name="pairing" required autocomplete="off" maxlength="128"></label><button type="submit">同意只读访问</button></form><p>关闭此页面可取消授权。</p></html>');
     },
     async challengeForAuthorizationCode(client,code){return codeRecord(client,code).params.codeChallenge;},
@@ -171,9 +177,11 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
     if(origin&&origin!==issuer.origin){
       if(!providerOrigins.has(origin)||!methods){
         // Log only normalized origin host (not URL, query, or secrets).
-        let hostname='invalid';
+        let hostname=origin==='null'?'null':'invalid';
         try{hostname=new URL(origin).hostname.slice(0,253);}catch{}
-        audit('origin_rejected_'+hostname,'browser');
+        const route=['/authorize','/consent','/mcp','/register','/token','/revoke','/healthz'].includes(req.path)?req.path:methods?'metadata':'other';
+        const verb=['GET','POST','OPTIONS','DELETE'].includes(req.method)?req.method:'OTHER';
+        audit('origin_rejected_'+hostname+'_'+verb+'_'+route,'browser');
         return res.status(403).json({error:'invalid_origin'});
       }
     }

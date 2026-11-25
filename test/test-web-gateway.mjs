@@ -17,6 +17,20 @@ const register=async redirect=>get('/register',{method:'POST',headers:{'Content-
 const exchange=(c,data)=>form('/token',{client_id:c.client_id,client_secret:c.client_secret,...data});
 const pass=msg=>console.log('PASS '+msg);
 try {
+ for(const origin of ['https://gemini.google.com','https://claude.ai']){
+   for(const [route,method] of [['/mcp','POST'],['/register','POST'],['/token','POST'],['/.well-known/oauth-protected-resource/mcp','GET']]){
+     const r=await get(route,{method:'OPTIONS',headers:{Origin:origin,'Access-Control-Request-Method':method,'Access-Control-Request-Headers':'authorization,content-type,mcp-protocol-version'}});
+     assert.equal(r.status,204,route);assert.equal(r.headers.get('access-control-allow-origin'),origin);
+   }
+   const r=await get('/mcp',{headers:{Origin:origin}});assert.equal(r.status,401);assert.equal(r.headers.get('access-control-allow-origin'),origin);assert(r.headers.get('access-control-expose-headers').includes('WWW-Authenticate'));
+   const forbidden=await form('/consent',{ticket:'invalid',pairing:'invalid'},{Origin:origin});assert.equal(forbidden.status,403);
+   const meta=await get('/.well-known/oauth-authorization-server',{headers:{Origin:origin}});assert.equal(meta.status,200);assert.equal(meta.headers.get('access-control-allow-origin'),origin);
+ }
+ for(const origin of ['null','https://gemini.google.com.attacker.example','https://evil.example']){
+   const r=await get('/mcp',{method:'OPTIONS',headers:{Origin:origin,'Access-Control-Request-Method':'POST'}});assert.equal(r.status,403);assert.equal(r.headers.get('access-control-allow-origin'),null);
+ }
+ const unsupported=await get('/mcp',{method:'OPTIONS',headers:{Origin:'https://gemini.google.com','Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'x-unknown'}});assert.equal(unsupported.status,403);
+ pass('provider CORS preflights, exact origin, auth challenge and consent isolation');
  let r=await get('/mcp');assert.equal(r.status,401);assert(r.headers.get('www-authenticate').includes('/.well-known/oauth-protected-resource/mcp'));
  const md=await (await get('/.well-known/oauth-authorization-server')).json();assert(md.code_challenge_methods_supported.includes('S256'));assert.equal(md.registration_endpoint,origin+'/register');
  for(const p of ['/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp'])assert.equal((await (await get(p)).json()).resource,resource);
@@ -53,7 +67,7 @@ try {
  assert.equal((await exchange(b.c,{grant_type:'refresh_token',refresh_token:a.tokens.refresh_token,resource})).status,400);
  r=await form('/revoke',{client_id:a.c.client_id,client_secret:a.c.client_secret,token:a.tokens.refresh_token});assert.equal(r.status,200);
  const init={jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'fixture',version:'1'}}};
- const request=token=>get('/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+token},body:JSON.stringify(init)});
+ const request=token=>get('/mcp',{method:'POST',headers:{Origin:'https://gemini.google.com','Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+token},body:JSON.stringify(init)});
  assert.equal((await request(a.next.access_token)).status,401);assert.equal((await request(b.next.access_token)).status,200);
  assert.equal((await exchange(a.c,{grant_type:'refresh_token',refresh_token:a.tokens.refresh_token,resource})).status,400);
  assert(audit.some(x=>x.event==='grant_revoked'));pass('cross-client isolation and grant-wide revocation');

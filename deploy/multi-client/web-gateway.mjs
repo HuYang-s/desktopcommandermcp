@@ -153,7 +153,50 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
     res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",'X-Frame-Options':'DENY'});
     const local='127.0.0.1:'+server?.address()?.port;
     if(req.headers.host!==issuer.host&&req.headers.host!==local)return res.status(403).json({error:'invalid_host'});
-    if(req.headers.origin&&req.headers.origin!==issuer.origin)return res.status(403).json({error:'invalid_origin'});
+    // Exact provider origins, only on protocol endpoints. Browser origin is
+    // never an identity credential; /mcp still requires an OAuth access token.
+    // The consent form remains strictly same-origin.
+    const origin=req.headers.origin;
+    const providerOrigins=new Set(['https://gemini.google.com','https://claude.ai']);
+    const protocolMethods={
+      '/mcp':['GET','POST','DELETE'],
+      '/register':['POST'],'/token':['POST'],'/revoke':['POST'],
+      '/healthz':['GET'],
+      '/.well-known/oauth-authorization-server':['GET'],
+      '/.well-known/oauth-protected-resource':['GET'],
+      '/.well-known/oauth-protected-resource/mcp':['GET'],
+      '/.well-known/openid-configuration':['GET']
+    };
+    const methods=Object.hasOwn(protocolMethods,req.path)?protocolMethods[req.path]:null;
+    if(origin&&origin!==issuer.origin){
+      if(!providerOrigins.has(origin)||!methods){
+        // Log only normalized origin host (not URL, query, or secrets).
+        let hostname='invalid';
+        try{hostname=new URL(origin).hostname.slice(0,253);}catch{}
+        audit('origin_rejected_'+hostname,'browser');
+        return res.status(403).json({error:'invalid_origin'});
+      }
+    }
+    if(origin&&(origin===issuer.origin||providerOrigins.has(origin))&&methods){
+      const allowedHeaders=['authorization','content-type','accept','mcp-protocol-version','mcp-session-id','last-event-id','x-requested-with','x-goog-api-client'];
+      res.vary('Origin');
+      res.set('Access-Control-Allow-Origin',origin);
+      const originalSetHeader=res.setHeader.bind(res);
+      res.setHeader=(name,value)=>originalSetHeader(name,String(name).toLowerCase()==='access-control-allow-origin'?origin:value);
+      res.set('Access-Control-Expose-Headers','WWW-Authenticate, MCP-Protocol-Version, Mcp-Session-Id, Retry-After');
+      if(req.method==='OPTIONS'){
+        res.vary('Access-Control-Request-Method');res.vary('Access-Control-Request-Headers');
+        const requested=String(req.headers['access-control-request-method']??'').toUpperCase();
+        const headers=String(req.headers['access-control-request-headers']??'').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean);
+        if(!methods.includes(requested)||headers.some(x=>!allowedHeaders.includes(x)))return res.status(403).json({error:'invalid_preflight'});
+        return res.status(204).set({'Access-Control-Allow-Methods':methods.join(', '),'Access-Control-Allow-Headers':allowedHeaders.join(', '),'Access-Control-Max-Age':'300'}).end();
+      }
+      if(!methods.includes(req.method))return res.status(405).set('Allow',methods.join(', ')).end();
+    }
+    // Do not let the SDK's internal wildcard CORS middleware widen our policy.
+    // Trust the direct socket only for the global rate limit; never XFF.
+    delete req.headers['x-forwarded-for'];
+    delete req.headers['forwarded'];
     if(Number(req.headers['content-length']??0)>65536)return res.status(413).json({error:'request_too_large'});
     next();
   });

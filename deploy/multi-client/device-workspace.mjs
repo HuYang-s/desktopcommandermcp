@@ -11,6 +11,8 @@ const MAX=128*1024, WRITE_MAX=24*1024, TTL=10*60*1000, RETAIN=24*60*60*1000;
 const denied=/^(?:\..*|.*(?:credential|secret|token|password|private[-_]?key).*)$/i;
 const readExt=/\.(?:txt|md|csv|tsv|json|xml|yaml|yml|log|py|js|ts|tsx|rs|c|cpp|h|html|css|toml|ini)$/i;
 const writeExt=/\.(?:txt|md|csv|tsv)$/i;
+const binaryExt=/\.(?:pdf|png|jpe?g|webp|docx|xlsx|pptx)$/i;
+const FILE_MAX=8*1024*1024, CHUNK=24*1024;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const actorOK=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -51,6 +53,18 @@ async function read(root,p){
   return {path:p,text:new TextDecoder('utf-8',{fatal:true}).decode(data),sha256:sha(data),bytes:bytesRead};
  }finally{await h.close();}
 }
+async function binary(root,p){
+ const f=await resolve(root,p);
+ if(!binaryExt.test(f))throw Error('Unsupported binary file type');
+ const h=await fs.open(f,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
+ try{
+  const before=await h.stat();
+  if(!before.isFile()||before.nlink!==1||before.size>FILE_MAX)throw Error('Binary file unavailable or too large');
+  const buffer=Buffer.alloc(before.size+1);let n=0;while(n<buffer.length){const r=await h.read(buffer,n,buffer.length-n,n);if(!r.bytesRead)break;n+=r.bytesRead;}const data=buffer.subarray(0,n);const after=await h.stat();
+  if(data.length>FILE_MAX||before.size!==after.size||before.mtimeMs!==after.mtimeMs||data.length!==before.size)throw Error('File changed during read');
+  return {data,sha256:sha(data),bytes:data.length};
+ }finally{await h.close();}
+}
 async function atomic(file,data){
  const temp=file+'.'+randomUUID()+'.tmp';let h;
  try{h=await fs.open(temp,'wx',0o600);await h.writeFile(data);await h.sync();await h.close();h=null;await fs.rename(temp,file);}
@@ -64,6 +78,8 @@ const validateRequest=(r)=>{
   if(r.content!==''||r.expectedSha256!==null)throw Error('Invalid directory request');
  }else if(r.operation==='copy'){
   if(r.content!==''||!writeExt.test(r.path)||!writeExt.test(r.source)||!parts(r.source).length||r.source===r.path||!/^[a-f0-9]{64}$/.test(r.expectedSha256))throw Error('Invalid copy request');
+ }else if(r.operation==='copy_binary'){
+  if(r.content!==''||!binaryExt.test(r.path)||!binaryExt.test(r.source)||!parts(r.source).length||r.source===r.path||path.extname(r.path).toLowerCase()!==path.extname(r.source).toLowerCase()||!/^[a-f0-9]{64}$/.test(r.expectedSha256))throw Error('Invalid binary copy');
  }else if(r.operation==='diagnostic_report'){
   if(r.content!==''||!r.path.endsWith('.txt')||r.expectedSha256!==null||!['metrics','processes','apps'].includes(r.task))throw Error('Invalid diagnostic task');
  }else throw Error('Invalid operation');
@@ -80,28 +96,28 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
  if(inside(root,state)||inside(state,root))throw Error('Approval state must be separate from workspace');
  const record=(id,suffix)=>{if(!uuid.test(id))throw Error('Invalid request ID');return path.join(state,id+'.'+suffix+'.json');};
  async function get(id,suffix){try{const p=record(id,suffix);const s=await fs.lstat(p);if(!s.isFile()||s.isSymbolicLink()||s.size>64*1024)throw Error('Invalid operation state');return JSON.parse(await fs.readFile(p,'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}}
- async function cleanup(){
+ async function cleanup(enforceCapacity=false){
   const files=await fs.readdir(state);let pending=0,retained=0;
   for(const file of files){
    if(!/^[a-f0-9-]{36}\.(pending|claimed|result)\.json$/i.test(file))continue;
-   const p=path.join(state,file),s=await fs.lstat(p);
+   const p=path.join(state,file);let s;try{s=await fs.lstat(p);}catch(e){if(e.code==='ENOENT')continue;throw e;}
    if(!s.isFile()||s.isSymbolicLink())continue;
    const age=Date.now()-s.mtimeMs;
    if(age>RETAIN)await fs.unlink(p).catch(()=>{});
    else{retained++;if(file.endsWith('.pending.json')&&age<TTL)pending++;}
   }
-  if(retained>=200)throw Error("Approval history capacity reached");
+  if(enforceCapacity&&retained>=200)throw Error("Approval history capacity reached");
   return pending;
  }
  let creating=false;
  return {
-  async list(p='.'){
+  async list(p='.',includeBinary=false){
    const f=await resolve(root,p),d=await fs.opendir(f),entries=[];let scanned=0,truncated=false;
    for await(const e of d){
     if(++scanned>2000||entries.length>=200){truncated=true;break;}
     try{parts(e.name);}catch{continue;}
     if(e.isSymbolicLink())continue;
-    if(e.isDirectory()||e.isFile()&&readExt.test(e.name))entries.push({name:e.name,type:e.isDirectory()?'directory':'file'});
+    if(e.isDirectory()||e.isFile()&&(readExt.test(e.name)||includeBinary&&binaryExt.test(e.name)))entries.push({name:e.name,type:e.isDirectory()?'directory':'file'});
    }
    return {path:p,entries,truncated};
   },
@@ -126,6 +142,32 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
    }
    return {matches,scannedFiles:files,bounded:true};
   },
+  async binaryInfo(p){const f=await binary(root,p);return {path:p,bytes:f.bytes,sha256:f.sha256,chunkBytes:CHUNK};},
+  async binaryChunk(p,offset,expected){
+   if(!Number.isSafeInteger(offset)||offset<0||!/^[a-f0-9]{64}$/.test(expected))throw Error('Invalid chunk request');
+   const f=await binary(root,p);
+   if(f.sha256!==expected||offset>f.bytes)throw Error('File changed or offset invalid');
+   const end=Math.min(offset+CHUNK,f.bytes);
+   return {path:p,offset,nextOffset:end,eof:end===f.bytes,sha256:f.sha256,base64:f.data.subarray(offset,end).toString('base64')};
+  },
+  async cancel(actor,id){
+   if(!actorOK(actor))throw Error('Invalid actor');
+   const r=await this.inspect(id);if(r.actor!==actor)throw Error('Request not found');
+   await fs.rename(record(id,'pending'),record(id,'claimed'));
+   await atomic(record(id,'result'),JSON.stringify({id,actor,operation:r.operation,path:r.path,status:'cancelled',completedAt:Date.now()}));
+   await fs.unlink(record(id,'claimed')).catch(()=>{});
+   return {requestId:id,status:'cancelled'};
+  },
+  async history(actor,limit){
+   if(!actorOK(actor)||!Number.isInteger(limit)||limit<1||limit>50)throw Error('Invalid history query');
+   await cleanup();const results=[];
+   for(const file of await fs.readdir(state)){
+    if(!file.endsWith('.result.json'))continue;
+    const id=file.slice(0,-12);if(!uuid.test(id))continue;
+    const r=await get(id,'result');if(r?.actor===actor)results.push({requestId:id,status:r.status,completedAt:r.completedAt,operation:r.operation??null,path:r.path??null});
+   }
+   return {results:results.sort((a,b)=>b.completedAt-a.completedAt).slice(0,limit)};
+  },
   metrics:()=>collectMetrics(root),
   processes:limit=>listProcesses(limit),
   apps:limit=>listInstalledApps(limit),
@@ -133,10 +175,11 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
    if(creating)throw Error('Approval queue busy');creating=true;
    try{
     const createdAt=Date.now(),r=validateRequest({id:randomUUID(),actor,createdAt,expiresAt:createdAt+TTL,operation:args.operation,path:args.path,content:'',expectedSha256:args.expected_sha256??null,...(args.source?{source:args.source}:{}),...(args.task?{task:args.task}:{})});
-    if(!['mkdir','copy','diagnostic_report'].includes(r.operation))throw Error('Invalid action');
-    if(await cleanup()>=20)throw Error('Too many pending requests');
+    if(!['mkdir','copy','copy_binary','diagnostic_report'].includes(r.operation))throw Error('Invalid action');
+    if(await cleanup(true)>=20)throw Error('Too many pending requests');
     await nonexistent(await resolve(root,r.path,true));
     if(r.operation==='copy'&&(await read(root,r.source)).sha256!==r.expectedSha256)throw Error('Source changed');
+    if(r.operation==='copy_binary'&&(await binary(root,r.source)).sha256!==r.expectedSha256)throw Error('Source changed');
     await atomic(record(r.id,'pending'),JSON.stringify(r));
     return {requestId:r.id,status:'pending_local_approval',expiresAt:new Date(r.expiresAt).toISOString(),operation:r.operation,path:r.path};
    }finally{creating=false;}
@@ -145,7 +188,7 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
    if(creating)throw Error('Approval queue busy');creating=true;
    try{
     const createdAt=Date.now(),r=validateRequest({id:randomUUID(),actor,createdAt,expiresAt:createdAt+TTL,operation:args.operation,path:args.path,content:args.content,expectedSha256:args.expected_sha256??null});
-    if(await cleanup()>=20)throw Error('Too many pending requests');
+    if(await cleanup(true)>=20)throw Error('Too many pending requests');
     const f=await resolve(root,r.path,r.operation==='create');
     if(r.operation==='create'){try{await fs.lstat(f);throw Error('Destination exists');}catch(e){if(e.code!=='ENOENT')throw e;}}
     else if((await read(root,r.path)).sha256!==r.expectedSha256)throw Error('File changed; read again before proposing an edit');
@@ -167,10 +210,11 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
    return out;
   },
   async inspect(id){const r=await get(id,'pending');if(!r||r.expiresAt<Date.now())throw Error('Request expired or missing');return validateRequest(r);},
-  async decide(id,allow){
+  async decide(id,allow,expectedDigest){
    const r=await this.inspect(id);
+   if(expectedDigest&&sha(JSON.stringify(r))!==expectedDigest)throw Error('Request changed after review');
    await fs.rename(record(id,'pending'),record(id,'claimed')); // single execution claim
-   let result={id,actor:r.actor,status:'denied',completedAt:Date.now()};
+   let result={id,actor:r.actor,operation:r.operation,path:r.path,status:'denied',completedAt:Date.now()};
    try{
     if(allow){
      const f=await resolve(root,r.path,r.operation!=='replace');
@@ -184,6 +228,8 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
        if(source.sha256!==r.expectedSha256)throw Error('Source changed after proposal');
        data=Buffer.from(source.text,'utf8');
        if(sha(data)!==source.sha256)throw Error('Unsupported encoding');
+      }else if(r.operation==='copy_binary'){
+       const source=await binary(root,r.source);if(source.sha256!==r.expectedSha256)throw Error('Source changed after proposal');data=source.data;
       }else if(r.operation==='diagnostic_report'){
        const output=r.task==='metrics'?await collectMetrics(root):r.task==='processes'?await listProcesses(20):await listInstalledApps(50);
        data=Buffer.from(JSON.stringify(output,null,2)+'\n');
@@ -214,6 +260,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
   const rl=createInterface({input:process.stdin,output:process.stdout});
   const confirm=await rl.question('Type '+action+' '+id+' to confirm: ');rl.close();
   if(confirm!==action+' '+id)throw Error('Not confirmed');
-  console.log(JSON.stringify(await service.decide(id,action==='approve')));
+  console.log(JSON.stringify(await service.decide(id,action==='approve',sha(JSON.stringify(r)))));
  }else throw Error('Use list, inspect, approve or deny');
 }

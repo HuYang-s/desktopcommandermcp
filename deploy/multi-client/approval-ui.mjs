@@ -34,7 +34,7 @@ export async function createApprovalUI({service,port=0,lifetime=900000}){
     if(!d||!['approve','deny'].includes(d.action)||typeof d.id!=='string'||d.action==='approve'&&d.confirmation!==d.id.slice(-8))return reply(400,{error:'confirmation_required'});
     const current=await service.inspect(d.id);
     if(d.digest!==hash(current))return reply(409,{error:'request_changed'});
-    return reply(200,await service.decide(d.id,d.action==='approve'));
+    return reply(200,await service.decide(d.id,d.action==='approve',d.digest));
    }
    return reply(404,{error:'not_found'});
   }catch{return reply(400,{error:'request_unavailable'});}finally{active--;}

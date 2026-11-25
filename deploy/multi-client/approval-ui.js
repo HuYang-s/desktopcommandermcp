@@ -24,7 +24,7 @@ async function load(){
 async function show(id){
  const r=await api('/api/request?id='+encodeURIComponent(id));selected=r;
  $('meta').textContent='申请者：'+r.request.actor+' | '+r.request.operation+' | '+r.request.path+' | '+r.request.id+' | 原文件 SHA256：'+(r.request.expectedSha256||'新文件');
- $('content').textContent=r.request.operation==='mkdir'?'Create directory: '+r.request.path:r.request.operation==='copy'?'Copy '+r.request.source+' → '+r.request.path+'\nSource SHA256: '+r.request.expectedSha256:r.request.operation==='diagnostic_report'?'Run fixed local diagnostic: '+r.request.task+'\nSave report to: '+r.request.path:r.request.content;$('confirm').value='';$('detail').hidden=false;
+ $('content').textContent=r.request.operation==='mkdir'?'Create directory: '+r.request.path:['copy','copy_binary'].includes(r.request.operation)?'Copy '+r.request.source+' → '+r.request.path+'\nSource SHA256: '+r.request.expectedSha256:r.request.operation==='diagnostic_report'?'Run fixed local diagnostic: '+r.request.task+'\nSave report to: '+r.request.path:r.request.content;$('confirm').value='';$('detail').hidden=false;
 }
 async function decide(action){
  if(!selected)return;

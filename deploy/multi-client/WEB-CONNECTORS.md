@@ -60,6 +60,16 @@ The approved action operations are mkdir (one directory), copy (non-overwriting 
 
 Use DC_SMOKE_ADVANCED=1 and DC_SMOKE_WORKSPACE=1 for the 13-tool authenticated deployment smoke test. The test does not print tokens or process/app names and revokes its synthetic authorization. Do not run during real user pairing.
 
+## Extended binary files and operation lifecycle
+
+Set DC_EXTENDED_DEVICE_OPS=1 together with DC_ADVANCED_DEVICE_OPS=1 after updating and testing both private agents. Keep the existing advanced-mode private authorization directory. Existing 13-tool grants and refresh tokens remain valid and cannot access the five extended tools. In the OAuth consent form the optional extended-permission checkbox is unchecked by default; only newly issued grants explicitly approved with that checkbox receive the 18-tool inventory. This per-grant decision survives token refresh and restart. Disabling extended mode hides and rejects extended tools without changing the base grant. A browser client may need to re-add or refresh its connector to discover newly granted tools.
+
+The extra tools are get_device_binary_info, read_device_binary_chunk, request_device_binary_copy, cancel_device_operation, and list_device_operation_history. Binary files are limited to PDF/PNG/JPEG/WebP/DOCX/XLSX/PPTX by filename extension, 8 MiB each; the chunk size is 24 KiB raw and each response is base64 with a SHA256 and nextOffset. File identity is verified for every chunk. This is raw transport, not document parsing, file download attachment support or direct cross-device transfer. Never place sensitive files in the dedicated shared directories. Binary copying is same-device, non-overwriting, same-extension and requires local approval.
+
+An authenticated client can cancel its own pending request before it is claimed; cancellation cannot interrupt a mutation already executing. History returns up to 50 of the client's own retained outcomes, with metadata only. Local review binds approval to the exact inspected request digest. A full history does not block local review or resolution of existing requests. Approval state retention is opportunistic (24 hours). The extension does not implement arbitrary process execution, installation, deletion or screen control.
+
+For the extended live smoke test use DC_SMOKE_EXTENDED=1 in addition to the advanced/workspace flags and DC_SMOKE_BINARY_FILE pointing to a newly created synthetic PNG with the same relative name on both devices. Do not run during user pairing. The test revokes its synthetic grant and cancels its copy requests.
+
 ## Regression tests
 
 From the project root:
@@ -70,6 +80,7 @@ From the project root:
     node test/test-workspace-operations.mjs
     node test/test-approval-ui.mjs
     node test/test-device-operations.mjs
+    node test/test-extended-device-operations.mjs
     # Optional real Chromium form regression:
     node test/test-web-gateway-browser.mjs
 

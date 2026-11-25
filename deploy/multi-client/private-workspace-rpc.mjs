@@ -22,6 +22,7 @@ export async function dispatchWorkspace(service,actor,operation,args){
  if(!actorOK(actor))throw Error('Invalid client identity');
  switch(operation){
   case 'list':if(exact(args,['path']))return service.list(args.path);break;
+  case 'list_extended':if(exact(args,['path']))return service.list(args.path,true);break;
   case 'read':if(exact(args,['path']))return service.read(args.path);break;
   case 'search':if(exact(args,['path','query']))return service.search(args.path,args.query);break;
   case 'request_write':if(exact(args,['operation','path','content'],['expected_sha256']))return service.requestWrite(actor,args);break;
@@ -29,8 +30,12 @@ export async function dispatchWorkspace(service,actor,operation,args){
   case 'metrics':if(exact(args,[]))return service.metrics();break;
   case 'processes':if(exact(args,['limit']))return service.processes(args.limit);break;
   case 'apps':if(exact(args,['limit']))return service.apps(args.limit);break;
+  case 'binary_info':if(exact(args,['path']))return service.binaryInfo(args.path);break;
+  case 'binary_chunk':if(exact(args,['path','offset','expected_sha256']))return service.binaryChunk(args.path,args.offset,args.expected_sha256);break;
+  case 'cancel':if(exact(args,['request_id']))return service.cancel(actor,args.request_id);break;
+  case 'history':if(exact(args,['limit']))return service.history(actor,args.limit);break;
   case 'request_action':
-   if(args?.operation==='mkdir'&&exact(args,['operation','path'])||args?.operation==='copy'&&exact(args,['operation','path','source','expected_sha256'])||args?.operation==='diagnostic_report'&&exact(args,['operation','path','task']))return service.requestAction(actor,args);
+   if(args?.operation==='mkdir'&&exact(args,['operation','path'])||['copy','copy_binary'].includes(args?.operation)&&exact(args,['operation','path','source','expected_sha256'])||args?.operation==='diagnostic_report'&&exact(args,['operation','path','task']))return service.requestAction(actor,args);
    break;
   default:break;
  }

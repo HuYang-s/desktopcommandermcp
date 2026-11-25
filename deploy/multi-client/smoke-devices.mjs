@@ -24,11 +24,21 @@ try{
   const r=await req('/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+tokens.access_token},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
   assert.equal(r.status,200);return (await r.json()).result;
  };
- assert.equal((await rpc('tools/list',{})).tools.length,4);
+ const tools=(await rpc('tools/list',{})).tools;
+ assert.equal(tools.length,process.env.DC_SMOKE_WORKSPACE==='1'?9:4);
  const call=async(name,args)=>JSON.parse((await rpc('tools/call',{name,arguments:args})).content[0].text);
  let devices;
  for(let i=0;i<8;i++){devices=await call('list_connected_devices',{});if(devices.every(d=>d.online))break;await new Promise(r=>setTimeout(r,4000));}
  assert.equal(devices.length,2);assert(devices.every(d=>d.online),'Both devices must report');
  for(const id of ['mac','windows']){const v=await call('get_device_system_info',{device_id:id});assert(v.online&&v.snapshot.platform);console.log(JSON.stringify({id:v.id,online:v.online,cpu:v.snapshot.cpuModel,logicalCpus:v.snapshot.logicalCpus,memoryBytes:v.snapshot.memoryBytes,gpus:v.snapshot.gpus,lastSeen:v.lastSeen}));}
+ if(process.env.DC_SMOKE_WORKSPACE==='1'){
+   for(const id of ['mac','windows']){
+     const list=await call('list_device_workspace',{device_id:id,path:'.'});assert(list.entries.some(e=>e.name==='connection-test.txt'));
+     const f=await call('read_device_workspace_text',{device_id:id,path:'connection-test.txt'});assert(f.text.toLowerCase().includes('synthetic'));
+     assert(/^[a-f0-9]{64}$/.test(f.sha256));
+     const search=await call('search_device_workspace_text',{device_id:id,path:'.',query:'synthetic'});assert(search.matches.some(x=>x.path==='connection-test.txt'));
+   }
+   console.log('LIVE_AUTHENTICATED_BOTH_WORKSPACES_PASS');
+ }
  console.log('LIVE_DEVICE_GATEWAY_PASS');
 }finally{if(tokens){const r=await form('/revoke',{...creds,token:tokens.refresh_token});assert.equal(r.status,200);}}

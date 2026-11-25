@@ -582,7 +582,7 @@ function App() {
               </div>
               <div className="panel-card settings-card">
                 <h3>Claude / Gemini 网页版 · 多设备接入</h3>
-                <p>网页接入层支持 OAuth 发现、动态客户端注册、PKCE、一次性配对、加密持久化及撤销授权。配置私网设备代理后，可发现 Mac / Windows 在线状态及系统硬件摘要；共享目录仍为只读。公网 HTTPS 与设备后台服务按部署指南配置。</p><div className="path-block"><span>部署指南（项目目录）</span><code>deploy/multi-client/WEB-CONNECTORS.md</code></div><div className="path-block"><span>本机 OAuth 网关启动命令（需先配置环境）</span><code>node deploy/multi-client/web-gateway.mjs</code></div>
+                <p>网页接入层支持 OAuth 发现、动态客户端注册、PKCE、一次性配对、加密持久化及撤销授权。配置私网设备代理后，可发现 Mac / Windows 在线状态、系统硬件摘要，并按设备读取、搜索专门共享目录。文本写入须在目标电脑本机审批；不开放任意终端命令。公网 HTTPS、后台服务与本机审批入口按部署指南配置。</p><div className="path-block"><span>部署指南（项目目录）</span><code>deploy/multi-client/WEB-CONNECTORS.md</code></div><div className="path-block"><span>本机 OAuth 网关启动命令（需先配置环境）</span><code>node deploy/multi-client/web-gateway.mjs</code></div>
               </div>
             </>
           )}

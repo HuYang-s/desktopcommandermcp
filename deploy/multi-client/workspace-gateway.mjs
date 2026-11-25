@@ -38,11 +38,20 @@ async function confined(root,value) {
   if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw Error('Outside workspace');
   return real;
 }
-export async function createGateway({workspace, tokens, port=0, devices}) {
+export async function createGateway({workspace, tokens, port=0, devices, workspaceRouter}) {
   const tools=devices?[...TOOL_DEFS,
     {name:'list_connected_devices',description:'List the independently registered Mac and Windows agents, using recent authenticated heartbeats. This is not the original Desktop Commander Remote service.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},
     {name:'get_device_system_info',description:'Read a device hardware and OS summary from its latest authenticated heartbeat. Offline devices have no current snapshot.',inputSchema:{type:'object',properties:{device_id:{type:'string',enum:['mac','windows']}},required:['device_id'],additionalProperties:false},annotations:{readOnlyHint:true}}
-  ]:TOOL_DEFS;
+  ]:[...TOOL_DEFS];
+  if(workspaceRouter){
+    const device={type:'string',enum:['mac','windows']},relative={type:'string',description:'Relative path inside that device’s dedicated shared directory'};
+    const add=(name,description,properties,required,readOnly=true)=>tools.push({name,description,inputSchema:{type:'object',properties:{device_id:device,...properties},required:['device_id',...required],additionalProperties:false},annotations:{readOnlyHint:readOnly,destructiveHint:false,idempotentHint:readOnly}});
+    add('list_device_workspace','List files in the selected device’s dedicated workspace.',{path:relative},['path']);
+    add('read_device_workspace_text','Read a small UTF-8 file and SHA256 for optimistic concurrency.',{path:relative},['path']);
+    add('search_device_workspace_text','Bounded literal search within the selected dedicated workspace.',{path:relative,query:{type:'string'}},['path','query']);
+    add('request_device_text_write','Propose creation or replacement of a small TXT/MD/CSV/TSV file. Does not write the file until a local user approves on the target device. For replacement provide the current SHA256.',{operation:{type:'string',enum:['create','replace']},path:relative,content:{type:'string'},expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['operation','path','content'],false);
+    add('get_device_operation_status','Get the status of your own proposed operation; a pending request is not an executed operation.',{request_id:{type:'string'}},['request_id']);
+  }
   if(typeof workspace!=='string'||!path.isAbsolute(workspace))throw Error('An absolute dedicated workspace is required');
   const root=await fs.realpath(workspace);
   if(!(await fs.stat(root)).isDirectory()||root===path.parse(root).root||root===await fs.realpath((await import('node:os')).default.homedir()))throw Error('Choose a dedicated workspace, not a drive root');
@@ -70,6 +79,14 @@ export async function createGateway({workspace, tokens, port=0, devices}) {
       mcp.setRequestHandler(ListToolsRequestSchema,async()=>({tools}));
       mcp.setRequestHandler(CallToolRequestSchema,async({params})=>{
         try {
+          const operations={list_device_workspace:'list',read_device_workspace_text:'read',search_device_workspace_text:'search',request_device_text_write:'request_write',get_device_operation_status:'status'};
+          if(workspaceRouter&&Object.hasOwn(operations,params.name)){
+            const actor=req.headers['x-dc-oauth-client'];
+            if(typeof actor!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(actor)||!params.arguments)return response('Client identity or arguments missing',true);
+            const {device_id,...args}=params.arguments;
+            try{return response(JSON.stringify(await workspaceRouter(device_id,actor,operations[params.name],args)));}
+            catch{return response('Device workspace operation denied or unavailable',true);}
+          }
           if(devices&&params.name==='list_connected_devices'&&Object.keys(params.arguments??{}).length===0)return response(JSON.stringify(devices.list()));
           if(devices&&params.name==='get_device_system_info'&&Object.keys(params.arguments??{}).length===1)return response(JSON.stringify(devices.get(params.arguments.device_id)));
           if(!TOOL_DEFS.some(t=>t.name===params.name)||!params.arguments||Object.keys(params.arguments).length!==1)return response('Tool or arguments not permitted',true);

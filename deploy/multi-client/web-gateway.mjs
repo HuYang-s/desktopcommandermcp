@@ -28,7 +28,7 @@ const validCallback = v => {
   return /^oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com$/.test(u.hostname)&&/^\/[ra]\/[A-Za-z0-9_-]+$/.test(u.pathname);
 };
 
-export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{}, deviceInfo=false, workspaceAccess=false, advanced=false, extended=false, managed=false, desktop=false, store, accessSeconds=900, refreshSeconds=7*86400}) {
+export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{}, deviceInfo=false, workspaceAccess=false, advanced=false, extended=false, managed=false, desktop=false, store, accessSeconds=3600, refreshSeconds=7*86400}) {
   const clients=new Map(store?.initial.clients??[]), pending=new Map(), codes=new Map(), access=new Map(store?.initial.access??[]), refresh=new Map(store?.initial.refresh??[]);
   let failed=false;
   const assertStore=()=>{if(failed)throw Error('Authorization storage unavailable');};
@@ -40,11 +40,15 @@ export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{
   const issue=(client,grant,refreshToken,allowExtended=false,allowManaged=false,allowDesktop=false)=>{
     assertStore();prune();
     if(access.size>=512||!refreshToken&&refresh.size>=128)throw new InvalidGrantError('Grant capacity reached; revoke old grants');
-    const accessToken=nonce(), rt=refreshToken??nonce();
-    if(!refreshToken)refresh.set(hash(rt),{clientId:client.client_id,grant,extended:allowExtended===true,managed:allowManaged===true,desktop:allowDesktop===true,expires:sec()+refreshSeconds});
-    access.set(hash(accessToken),{clientId:client.client_id,grant,extended:allowExtended===true,managed:allowManaged===true,desktop:allowDesktop===true,expires:sec()+accessSeconds});
+    const accessToken=nonce(), rt=refreshToken??nonce(),now=sec();
+    if(!refreshToken)refresh.set(hash(rt),{clientId:client.client_id,grant,extended:allowExtended===true,managed:allowManaged===true,desktop:allowDesktop===true,expires:now+refreshSeconds});
+    const grantExpiry=refresh.get(hash(rt))?.expires;
+    if(!Number.isSafeInteger(grantExpiry)||grantExpiry<=now)throw new InvalidGrantError('Refresh grant expired');
+    const lifetime=Math.min(accessSeconds,grantExpiry-now);
+    access.set(hash(accessToken),{clientId:client.client_id,grant,extended:allowExtended===true,managed:allowManaged===true,desktop:allowDesktop===true,expires:now+lifetime});
     persist();audit('token_issued',client.client_id);
-    return {access_token:accessToken,token_type:'Bearer',expires_in:accessSeconds,refresh_token:rt,scope};
+    audit(refreshToken?'token_refreshed':'authorization_code_exchanged',client.client_id);
+    return {access_token:accessToken,token_type:'Bearer',expires_in:lifetime,refresh_token:rt,scope};
   };
   const provider={
     clientsStore:{
@@ -80,7 +84,7 @@ export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{
     async exchangeRefreshToken(client,token,requestedScopes,resourceUrl){
       prune();audience(resourceUrl);scopes(requestedScopes);
       const v=safeString(token)?refresh.get(hash(token)):null;
-      if(!v||v.clientId!==client.client_id)throw new InvalidGrantError('Invalid refresh token');
+      if(!v||v.clientId!==client.client_id){audit('refresh_rejected',client.client_id);throw new InvalidGrantError('Invalid refresh token');}
       // Google persistent linking expects the same refresh token; fixed maximum lifetime.
       return issue(client,v.grant,token,v.extended===true,v.managed===true,v.desktop===true);
     },
@@ -164,6 +168,7 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
   const auth=makeAuthorization({issuer,resource,consumePairing,audit,deviceInfo:!!devices,workspaceAccess:!!workspaceRouter,advanced,extended,managed,desktop,store});
   const options={provider:auth.provider,issuerUrl:issuer,resourceServerUrl:resource,scopesSupported:[scope],resourceName:workspaceRouter?'Desktop Commander approved device workspace':'Desktop Commander read-only workspace'};
   let active=0, consentAttempts=0, consentWindow=sec(), server;
+  const lastAuthFailure=new Map();
   app.use((req,res,next)=>{
     res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",'X-Frame-Options':'DENY'});
     const local='127.0.0.1:'+server?.address()?.port;
@@ -228,8 +233,16 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
   });
   app.use(mcpAuthRouter(options));
   app.all('/mcp',async(req,res)=>{
-    const fail=()=>{res.set('WWW-Authenticate','Bearer resource_metadata="'+metadataUrl.href+'", scope="mcp"');return res.status(401).json({error:'invalid_token'});};
-    const token=String(req.headers.authorization??'').match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];let identity;
+    const header=req.headers.authorization;
+    const fail=()=>{
+      const missing=header===undefined;
+      const kind=missing?'mcp_auth_missing':'mcp_auth_rejected',now=sec();
+      if(now-(lastAuthFailure.get(kind)??0)>=60){lastAuthFailure.set(kind,now);audit(kind,'unauthenticated');}
+      const challenge='Bearer resource_metadata="'+metadataUrl.href+'", scope="mcp"'+(missing?'':', error="invalid_token", error_description="Access token invalid or expired"');
+      res.set('WWW-Authenticate',challenge);
+      return res.status(401).json({error:missing?'authentication_required':'invalid_token'});
+    };
+    const token=String(header??'').match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];let identity;
     try{identity=await auth.provider.verifyAccessToken(token);}catch{return fail();}
     if(req.method!=='POST')return res.status(405).set('Allow','POST').end();
     if(!req.is('application/json'))return res.status(415).json({error:'json_required'});

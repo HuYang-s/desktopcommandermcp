@@ -5,6 +5,7 @@ import os from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
+import {collectMetrics,listProcesses,listInstalledApps} from './device-diagnostics.mjs';
 
 const MAX=128*1024, WRITE_MAX=24*1024, TTL=10*60*1000, RETAIN=24*60*60*1000;
 const denied=/^(?:\..*|.*(?:credential|secret|token|password|private[-_]?key).*)$/i;
@@ -56,9 +57,24 @@ async function atomic(file,data){
  finally{if(h)await h.close().catch(()=>{});await fs.unlink(temp).catch(()=>{});}
 }
 const validateRequest=(r)=>{
- if(!r||!uuid.test(r.id)||!actorOK(r.actor)||!Number.isSafeInteger(r.createdAt)||r.expiresAt!==r.createdAt+TTL||!['create','replace'].includes(r.operation)||typeof r.content!=='string'||Buffer.byteLength(r.content)>WRITE_MAX||r.content.includes('\0')||!writeExt.test(r.path)||!parts(r.path).length||r.operation==='replace'&&!/^[a-f0-9]{64}$/.test(r.expectedSha256)||r.operation==='create'&&r.expectedSha256!==null)throw Error('Invalid operation');
+ if(!r||!uuid.test(r.id)||!actorOK(r.actor)||!Number.isSafeInteger(r.createdAt)||r.expiresAt!==r.createdAt+TTL||!parts(r.path).length)throw Error('Invalid operation');
+ if(['create','replace'].includes(r.operation)){
+  if(typeof r.content!=='string'||Buffer.byteLength(r.content)>WRITE_MAX||r.content.includes('\0')||!writeExt.test(r.path)||r.operation==='replace'&&!/^[a-f0-9]{64}$/.test(r.expectedSha256)||r.operation==='create'&&r.expectedSha256!==null)throw Error('Invalid text write');
+ }else if(r.operation==='mkdir'){
+  if(r.content!==''||r.expectedSha256!==null)throw Error('Invalid directory request');
+ }else if(r.operation==='copy'){
+  if(r.content!==''||!writeExt.test(r.path)||!writeExt.test(r.source)||!parts(r.source).length||r.source===r.path||!/^[a-f0-9]{64}$/.test(r.expectedSha256))throw Error('Invalid copy request');
+ }else if(r.operation==='diagnostic_report'){
+  if(r.content!==''||!r.path.endsWith('.txt')||r.expectedSha256!==null||!['metrics','processes','apps'].includes(r.task))throw Error('Invalid diagnostic task');
+ }else throw Error('Invalid operation');
  return r;
 };
+async function exclusiveFile(file,data){
+ const temp=file+'.'+randomUUID()+'.tmp';let h;
+ try{h=await fs.open(temp,'wx',0o600);await h.writeFile(data);await h.sync();await h.close();h=null;await fs.link(temp,file);}
+ finally{if(h)await h.close().catch(()=>{});await fs.unlink(temp).catch(()=>{});}
+}
+async function nonexistent(file){try{await fs.lstat(file);throw Error('Destination exists');}catch(e){if(e.code!=='ENOENT')throw e;}}
 export async function createWorkspaceService({workspace,approvalDirectory}){
  const root=await rootDirectory(workspace),state=await rootDirectory(approvalDirectory,true);
  if(inside(root,state)||inside(state,root))throw Error('Approval state must be separate from workspace');
@@ -110,6 +126,21 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
    }
    return {matches,scannedFiles:files,bounded:true};
   },
+  metrics:()=>collectMetrics(root),
+  processes:limit=>listProcesses(limit),
+  apps:limit=>listInstalledApps(limit),
+  async requestAction(actor,args){
+   if(creating)throw Error('Approval queue busy');creating=true;
+   try{
+    const createdAt=Date.now(),r=validateRequest({id:randomUUID(),actor,createdAt,expiresAt:createdAt+TTL,operation:args.operation,path:args.path,content:'',expectedSha256:args.expected_sha256??null,...(args.source?{source:args.source}:{}),...(args.task?{task:args.task}:{})});
+    if(!['mkdir','copy','diagnostic_report'].includes(r.operation))throw Error('Invalid action');
+    if(await cleanup()>=20)throw Error('Too many pending requests');
+    await nonexistent(await resolve(root,r.path,true));
+    if(r.operation==='copy'&&(await read(root,r.source)).sha256!==r.expectedSha256)throw Error('Source changed');
+    await atomic(record(r.id,'pending'),JSON.stringify(r));
+    return {requestId:r.id,status:'pending_local_approval',expiresAt:new Date(r.expiresAt).toISOString(),operation:r.operation,path:r.path};
+   }finally{creating=false;}
+  },
   async requestWrite(actor,args){
    if(creating)throw Error('Approval queue busy');creating=true;
    try{
@@ -142,18 +173,29 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
    let result={id,actor:r.actor,status:'denied',completedAt:Date.now()};
    try{
     if(allow){
-     const f=await resolve(root,r.path,r.operation==='create');
-     const data=Buffer.from(r.content,'utf8');
-     if(r.operation==='create'){
-      const temp=f+'.'+randomUUID()+'.tmp';let h;
-      try{h=await fs.open(temp,'wx',0o600);await h.writeFile(data);await h.sync();await h.close();h=null;await fs.link(temp,f);}
-      finally{if(h)await h.close().catch(()=>{});await fs.unlink(temp).catch(()=>{});}
+     const f=await resolve(root,r.path,r.operation!=='replace');
+     let data=Buffer.from(r.content,'utf8');
+     if(r.operation==='mkdir'){
+      await fs.mkdir(f,{mode:0o700});
+      result={...result,status:'completed'};
      }else{
-      const existing=await read(root,r.path);
-      if(existing.sha256!==r.expectedSha256)throw Error('File changed after proposal');
-      await atomic(f,data);
+      if(r.operation==='copy'){
+       const source=await read(root,r.source);
+       if(source.sha256!==r.expectedSha256)throw Error('Source changed after proposal');
+       data=Buffer.from(source.text,'utf8');
+       if(sha(data)!==source.sha256)throw Error('Unsupported encoding');
+      }else if(r.operation==='diagnostic_report'){
+       const output=r.task==='metrics'?await collectMetrics(root):r.task==='processes'?await listProcesses(20):await listInstalledApps(50);
+       data=Buffer.from(JSON.stringify(output,null,2)+'\n');
+       if(data.length>MAX)throw Error('Report too large');
+      }
+      if(r.operation==='replace'){
+       const existing=await read(root,r.path);
+       if(existing.sha256!==r.expectedSha256)throw Error('File changed after proposal');
+       await atomic(f,data);
+      }else await exclusiveFile(f,data);
+      result={...result,status:'completed',sha256:sha(data)};
      }
-     result={...result,status:'completed',sha256:sha(data)};
     }
    }catch{result={...result,status:'failed_precondition_or_io'};}
    await atomic(record(id,'result'),JSON.stringify(result));await fs.unlink(record(id,'claimed')).catch(()=>{});

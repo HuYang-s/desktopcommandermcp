@@ -25,7 +25,7 @@ try{
   assert.equal(r.status,200);return (await r.json()).result;
  };
  const tools=(await rpc('tools/list',{})).tools;
- assert.equal(tools.length,process.env.DC_SMOKE_WORKSPACE==='1'?9:4);
+ assert.equal(tools.length,process.env.DC_SMOKE_ADVANCED==='1'?13:process.env.DC_SMOKE_WORKSPACE==='1'?9:4);
  const call=async(name,args)=>JSON.parse((await rpc('tools/call',{name,arguments:args})).content[0].text);
  let devices;
  for(let i=0;i<8;i++){devices=await call('list_connected_devices',{});if(devices.every(d=>d.online))break;await new Promise(r=>setTimeout(r,4000));}
@@ -39,6 +39,16 @@ try{
      const search=await call('search_device_workspace_text',{device_id:id,path:'.',query:'synthetic'});assert(search.matches.some(x=>x.path==='connection-test.txt'));
    }
    console.log('LIVE_AUTHENTICATED_BOTH_WORKSPACES_PASS');
+ }
+ if(process.env.DC_SMOKE_ADVANCED==='1'){
+   for(const id of ['mac','windows']){
+    const m=await call('get_device_live_metrics',{device_id:id});
+    const p=await call('list_device_processes',{device_id:id,limit:5});
+    const a=await call('list_device_installed_apps',{device_id:id,limit:5});
+    assert(m.memory.totalBytes>0&&m.cpuUtilizationPercent>=0&&p.processes.length>0&&a.apps.length>0);
+    console.log(JSON.stringify({id,cpu:m.cpuUtilizationPercent,memory:m.memory,gpus:m.gpus,processCount:p.processes.length,appCount:a.apps.length}));
+   }
+   console.log('LIVE_AUTHENTICATED_DEVICE_OPERATIONS_PASS');
  }
  console.log('LIVE_DEVICE_GATEWAY_PASS');
 }finally{if(tokens){const r=await form('/revoke',{...creds,token:tokens.refresh_token});assert.equal(r.status,200);}}

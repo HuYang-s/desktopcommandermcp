@@ -38,7 +38,7 @@ async function confined(root,value) {
   if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw Error('Outside workspace');
   return real;
 }
-export async function createGateway({workspace, tokens, port=0, devices, workspaceRouter}) {
+export async function createGateway({workspace, tokens, port=0, devices, workspaceRouter, advanced=false}) {
   const tools=devices?[...TOOL_DEFS,
     {name:'list_connected_devices',description:'List the independently registered Mac and Windows agents, using recent authenticated heartbeats. This is not the original Desktop Commander Remote service.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},
     {name:'get_device_system_info',description:'Read a device hardware and OS summary from its latest authenticated heartbeat. Offline devices have no current snapshot.',inputSchema:{type:'object',properties:{device_id:{type:'string',enum:['mac','windows']}},required:['device_id'],additionalProperties:false},annotations:{readOnlyHint:true}}
@@ -51,6 +51,12 @@ export async function createGateway({workspace, tokens, port=0, devices, workspa
     add('search_device_workspace_text','Bounded literal search within the selected dedicated workspace.',{path:relative,query:{type:'string'}},['path','query']);
     add('request_device_text_write','Propose creation or replacement of a small TXT/MD/CSV/TSV file. Does not write the file until a local user approves on the target device. For replacement provide the current SHA256.',{operation:{type:'string',enum:['create','replace']},path:relative,content:{type:'string'},expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['operation','path','content'],false);
     add('get_device_operation_status','Get the status of your own proposed operation; a pending request is not an executed operation.',{request_id:{type:'string'}},['request_id']);
+    if(advanced){
+      add('get_device_live_metrics','Sample CPU, memory, disk and available GPU telemetry. Unsupported readings are null or empty, not zero.',{},[]);
+      add('list_device_processes','List top processes by resident memory; names and IDs only, no arguments or environment.',{limit:{type:'integer',minimum:1,maximum:50}},['limit']);
+      add('list_device_installed_apps','List registered applications and available versions; no installation paths or product keys.',{limit:{type:'integer',minimum:1,maximum:100}},['limit']);
+      add('request_device_action','Propose a directory creation, non-overwriting text copy, or fixed diagnostic report. Requires target-device local approval. No shell, delete, install, or arbitrary executable.',{operation:{type:'string',enum:['mkdir','copy','diagnostic_report']},path:relative,source:relative,expected_sha256:{type:'string'},task:{type:'string',enum:['metrics','processes','apps']}},['operation','path'],false);
+    }
   }
   if(typeof workspace!=='string'||!path.isAbsolute(workspace))throw Error('An absolute dedicated workspace is required');
   const root=await fs.realpath(workspace);
@@ -79,7 +85,7 @@ export async function createGateway({workspace, tokens, port=0, devices, workspa
       mcp.setRequestHandler(ListToolsRequestSchema,async()=>({tools}));
       mcp.setRequestHandler(CallToolRequestSchema,async({params})=>{
         try {
-          const operations={list_device_workspace:'list',read_device_workspace_text:'read',search_device_workspace_text:'search',request_device_text_write:'request_write',get_device_operation_status:'status'};
+          const operations={list_device_workspace:'list',read_device_workspace_text:'read',search_device_workspace_text:'search',request_device_text_write:'request_write',get_device_operation_status:'status',...(advanced?{get_device_live_metrics:'metrics',list_device_processes:'processes',list_device_installed_apps:'apps',request_device_action:'request_action'}:{})};
           if(workspaceRouter&&Object.hasOwn(operations,params.name)){
             const actor=req.headers['x-dc-oauth-client'];
             if(typeof actor!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(actor)||!params.arguments)return response('Client identity or arguments missing',true);

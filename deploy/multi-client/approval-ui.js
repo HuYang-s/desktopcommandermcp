@@ -16,7 +16,7 @@ async function load(){
  message(items.length+' 项待审批');
  for(const i of items){
   const a=document.createElement('article'),p=document.createElement('p'),b=document.createElement('button');
-  p.textContent=i.operation+' · '+i.path+' · '+i.bytes+' 字节 · '+new Date(i.expiresAt).toLocaleString();
+  p.textContent=i.operation+' · '+i.path+' · '+(i.operation==='create'||i.operation==='replace'?i.bytes+' 字节':'需本机执行')+' · '+new Date(i.expiresAt).toLocaleString();
   b.textContent='查看 '+i.id.slice(-8);b.onclick=()=>show(i.id).catch(e=>message(e.message));
   a.append(p,b);$('list').append(a);
  }
@@ -24,7 +24,7 @@ async function load(){
 async function show(id){
  const r=await api('/api/request?id='+encodeURIComponent(id));selected=r;
  $('meta').textContent='申请者：'+r.request.actor+' | '+r.request.operation+' | '+r.request.path+' | '+r.request.id+' | 原文件 SHA256：'+(r.request.expectedSha256||'新文件');
- $('content').textContent=r.request.content;$('confirm').value='';$('detail').hidden=false;
+ $('content').textContent=r.request.operation==='mkdir'?'Create directory: '+r.request.path:r.request.operation==='copy'?'Copy '+r.request.source+' → '+r.request.path+'\nSource SHA256: '+r.request.expectedSha256:r.request.operation==='diagnostic_report'?'Run fixed local diagnostic: '+r.request.task+'\nSave report to: '+r.request.path:r.request.content;$('confirm').value='';$('detail').hidden=false;
 }
 async function decide(action){
  if(!selected)return;

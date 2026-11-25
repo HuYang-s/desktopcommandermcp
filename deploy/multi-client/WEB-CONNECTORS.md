@@ -50,6 +50,16 @@ Five additional MCP tools are available: list_device_workspace, read_device_work
 
 For local approval, set DC_SHARED_WORKSPACE and DC_APPROVAL_DIR on the selected target machine, then launch node deploy/multi-client/approval-ui.mjs. It opens a localhost-only browser panel with an ephemeral session, valid for 15 minutes. Review the exact text, file path, requester ID and hash before entering the request ID suffix to approve or selecting deny. Never share its local session URL or route the UI through Funnel. The CLI alternative is node deploy/multi-client/device-workspace.mjs list / inspect ID / approve ID / deny ID; mutation requires interactive confirmation. Approval state may contain proposed text in the private directory. Treat the locally stored state as sensitive; no untrusted concurrent writers are allowed in either shared workspace. Path and symlink checks are defense in depth, not a full OS sandbox. A local approval is independent of OAuth revocation; do not approve stale or unfamiliar requests.
 
+## Advanced device operations (opt-in)
+
+Set DC_ADVANCED_DEVICE_OPS=1 only after both private agents have been updated and their tests pass. Use a fresh private DC_WEB_STATE_DIR because the permission policy expands to process names, registered applications and live metrics. Old authorization state must not be silently migrated to the expanded policy. Reauthorize each provider. Preserve the prior configuration for rollback.
+
+The four additional public tools are get_device_live_metrics, list_device_processes, list_device_installed_apps, and request_device_action. Metrics are live CPU sampling, OS free memory, workspace-volume disk capacity, macOS VM/compression/swap/pressure-free percentage and optional Windows NVIDIA telemetry via a fixed nvidia-smi query. Mac GPU live metrics are not supported. Process lists contain bounded names, PIDs, resident bytes and available CPU metrics; software lists are bounded registry/application-directory inventories. These omit command lines, environment variables, account names, product keys and install paths. Sampling uses fixed executable paths/arguments and timeouts, never model-provided shell commands.
+
+The approved action operations are mkdir (one directory), copy (non-overwriting TXT/MD/CSV/TSV copy with source SHA256 verification) and diagnostic_report (fixed metrics/processes/apps report to a new .txt file). Each request expires and requires a local operator to approve on the target machine. The destination may not already exist. There is no arbitrary shell, process termination, package install/uninstall, screen capture, GUI automation, recursive delete or unrestricted filesystem access. Do not use a workspace with untrusted concurrent writers. Diagnostic reports can contain private system inventory; treat them as shared data only if intentionally approved.
+
+Use DC_SMOKE_ADVANCED=1 and DC_SMOKE_WORKSPACE=1 for the 13-tool authenticated deployment smoke test. The test does not print tokens or process/app names and revokes its synthetic authorization. Do not run during real user pairing.
+
 ## Regression tests
 
 From the project root:
@@ -59,6 +69,7 @@ From the project root:
     node test/test-device-web-gateway.mjs
     node test/test-workspace-operations.mjs
     node test/test-approval-ui.mjs
+    node test/test-device-operations.mjs
     # Optional real Chromium form regression:
     node test/test-web-gateway-browser.mjs
 

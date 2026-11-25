@@ -1,0 +1,66 @@
+// Bounded, fixed-command diagnostics. No caller-supplied executable, arguments,
+// environment, command line, URL, or filesystem path is passed to a subprocess.
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { promises as fs } from 'node:fs';
+const exec=promisify(execFile);
+const text=(v,n=160)=>String(v??'').replace(/[\x00-\x1f\x7f]/g,' ').slice(0,n);
+const num=v=>v===null||v===undefined||v===''?null:Number.isFinite(Number(v))?Math.max(0,Number(v)):null;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const psExe=()=>path.join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+async function fixed(file,args,timeout=4500){
+ const {stdout}=await exec(file,args,{timeout,maxBuffer:512*1024,windowsHide:true,encoding:'utf8'});
+ return stdout;
+}
+async function powershell(script){return fixed(psExe(),['-NoLogo','-NoProfile','-NonInteractive','-Command',script]);}
+function cpuTicks(){return os.cpus().reduce((a,c)=>{for(const [k,v] of Object.entries(c.times)){a.total+=v;if(k==='idle')a.idle+=v;}return a;},{total:0,idle:0});}
+async function cpuPercent(){const a=cpuTicks();await wait(350);const b=cpuTicks();return b.total>a.total?Math.round(1000*(1-(b.idle-a.idle)/(b.total-a.total)))/10:null;}
+async function memMac(){
+ const [vm,swap,pressure]=await Promise.allSettled([fixed('/usr/bin/vm_stat',[]),fixed('/usr/sbin/sysctl',['-n','vm.swapusage']),fixed('/usr/bin/memory_pressure',['-Q'])]);
+ const v=vm.status==='fulfilled'?vm.value:'',page=Number(v.match(/page size of (\d+) bytes/)?.[1]??0);
+ const pages={};for(const line of v.split('\n')){const m=line.match(/^([^:]+):\s*(\d+)\./);if(m)pages[m[1]]=Number(m[2]);}
+ const get=k=>page&&Number.isFinite(pages[k])?pages[k]*page:null;
+ return {freeBytes:get('Pages free'),inactiveBytes:get('Pages inactive'),speculativeBytes:get('Pages speculative'),wiredBytes:get('Pages wired down'),compressedPhysicalBytes:get('Pages occupied by compressor'),swapUsage:swap.status==='fulfilled'?text(swap.value,220):null,pressureFreePercent:pressure.status==='fulfilled'?num(pressure.value.match(/free percentage:\s*(\d+)%/i)?.[1]):null};
+}
+async function gpuWindows(){
+ const candidates=[path.join(process.env.SystemRoot??'C:\\Windows','System32','nvidia-smi.exe'),path.join(process.env.ProgramFiles??'C:\\Program Files','NVIDIA Corporation','NVSMI','nvidia-smi.exe')];
+ for(const f of candidates){
+  try{await fs.access(f);const out=await fixed(f,['--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw','--format=csv,noheader,nounits']);
+   return out.trim().split(/\r?\n/).filter(Boolean).slice(0,8).map(l=>{const [name,util,used,total,temp,power]=l.split(',').map(x=>x.trim());return {name:text(name),utilizationPercent:num(util),memoryUsedMiB:num(used),memoryTotalMiB:num(total),temperatureC:num(temp),powerW:num(power)};});
+  }catch{}
+ }
+ return [];
+}
+export async function collectMetrics(workspace){
+ const tasks=[cpuPercent(),fs.statfs(workspace),process.platform==='darwin'?memMac():Promise.resolve(null),process.platform==='win32'?gpuWindows():Promise.resolve([])];
+ const [cpu,disk,mac,gpu]=await Promise.allSettled(tasks);
+ return {sampledAt:new Date().toISOString(),platform:process.platform,cpuUtilizationPercent:cpu.status==='fulfilled'?cpu.value:null,uptimeSeconds:Math.floor(os.uptime()),memory:{totalBytes:os.totalmem(),osReportedFreeBytes:os.freemem(),macOS:mac.status==='fulfilled'?mac.value:null},disk:disk.status==='fulfilled'?{totalBytes:disk.value.blocks*disk.value.bsize,availableBytes:disk.value.bavail*disk.value.bsize,scope:'shared workspace volume'}:null,gpus:gpu.status==='fulfilled'?gpu.value:[],notes:['CPU is sampled over approximately 350 ms.','OS-reported free memory is not equivalent to memory pressure.','GPU telemetry is optional; empty means unavailable, not zero usage.']};
+}
+export async function listProcesses(limit=20){
+ if(!Number.isInteger(limit)||limit<1||limit>50)throw Error('limit must be 1-50');
+ let rows=[];
+ if(process.platform==='win32'){
+  const out=await powershell('Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 50 Id,ProcessName,WorkingSet64,CPU | ConvertTo-Json -Compress');
+  const parsed=JSON.parse(out||'[]');rows=(Array.isArray(parsed)?parsed:[parsed]).map(x=>({pid:num(x.Id),name:text(x.ProcessName),residentBytes:num(x.WorkingSet64),cpuSeconds:num(x.CPU)}));
+ }else if(process.platform==='darwin'){
+  const out=await fixed('/bin/ps',['-axo','pid=,rss=,%cpu=,comm=','-m']);
+  rows=out.split('\n').map(l=>{const m=l.match(/^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(.+)$/);return m?{pid:Number(m[1]),name:text(path.basename(m[4].trim())),residentBytes:Number(m[2])*1024,cpuPercent:num(m[3])}:null;}).filter(Boolean);
+ }else throw Error('Unsupported OS');
+ return {sampledAt:new Date().toISOString(),sort:'resident memory descending',processes:rows.filter(x=>x.pid>0).sort((a,b)=>b.residentBytes-a.residentBytes).slice(0,limit),note:'Process names only; no command lines, arguments, environment variables or account names.'};
+}
+export async function listInstalledApps(limit=50){
+ if(!Number.isInteger(limit)||limit<1||limit>100)throw Error('limit must be 1-100');
+ let rows=[];
+ if(process.platform==='darwin'){
+  for(const base of ['/Applications','/System/Applications']){
+   try{for(const x of await fs.readdir(base,{withFileTypes:true}))if(x.isDirectory()&&x.name.endsWith('.app'))rows.push({name:text(x.name.slice(0,-4))});}catch{}
+  }
+ }else if(process.platform==='win32'){
+  const out=await powershell("$roots=@('HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'); Get-ItemProperty $roots -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName} | Select-Object -First 500 DisplayName,DisplayVersion | ConvertTo-Json -Compress");
+  const parsed=JSON.parse(out||'[]');rows=(Array.isArray(parsed)?parsed:[parsed]).map(x=>({name:text(x.DisplayName),version:text(x.DisplayVersion,80)}));
+ }else throw Error('Unsupported OS');
+ const unique=[...new Map(rows.filter(x=>x.name).map(x=>[x.name.toLowerCase()+'|'+(x.version??''),x])).values()].sort((a,b)=>a.name.localeCompare(b.name));
+ return {apps:unique.slice(0,limit),truncated:unique.length>limit,note:'Registered applications only, not a complete software inventory; no installation paths or product keys.'};
+}

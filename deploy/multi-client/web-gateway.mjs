@@ -7,6 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { mcpAuthRouter, createOAuthMetadata } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import { InvalidClientMetadataError, InvalidGrantError, InvalidRequestError, InvalidScopeError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { createGateway } from './workspace-gateway.mjs';
+import { createDeviceRegistry, createReceiver, collectSnapshot, readAgentConfig } from './device-status.mjs';
+import { openAuthorizationStore } from './oauth-store.mjs';
 
 const scope = 'mcp';
 const nonce = () => randomBytes(32).toString('base64url');
@@ -23,30 +25,33 @@ const validCallback = v => {
   return /^oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com$/.test(u.hostname)&&/^\/[ra]\/[A-Za-z0-9_-]+$/.test(u.pathname);
 };
 
-export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{}, accessSeconds=900, refreshSeconds=7*86400}) {
-  const clients=new Map(), pending=new Map(), codes=new Map(), access=new Map(), refresh=new Map();
+export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{}, deviceInfo=false, store, accessSeconds=900, refreshSeconds=7*86400}) {
+  const clients=new Map(store?.initial.clients??[]), pending=new Map(), codes=new Map(), access=new Map(store?.initial.access??[]), refresh=new Map(store?.initial.refresh??[]);
+  let failed=false;
+  const assertStore=()=>{if(failed)throw Error('Authorization storage unavailable');};
+  const persist=()=>{assertStore();try{store?.save({clients:[...clients],access:[...access],refresh:[...refresh]});}catch(e){failed=true;throw e;}};
   const prune=()=>{for(const map of [pending,codes,access,refresh])for(const [k,v] of map)if(v.expires<=sec())map.delete(k);};
   const audience = url => {if(url&&url.href!==resource.href)throw new InvalidGrantError('Resource does not match this MCP endpoint');};
   const scopes = xs => {if(xs?.some(x=>x!==scope))throw new InvalidScopeError('Only mcp read-only access is supported');return [scope];};
   const codeRecord=(client,code)=>{prune();if(!safeString(code))throw new InvalidGrantError('Invalid code');const v=codes.get(hash(code));if(!v||v.clientId!==client.client_id)throw new InvalidGrantError('Invalid or expired code');return v;};
   const issue=(client,grant,refreshToken)=>{
-    prune();
+    assertStore();prune();
     if(access.size>=512||refresh.size>=128)throw new InvalidGrantError('Grant capacity reached; revoke old grants');
     const accessToken=nonce(), rt=refreshToken??nonce();
     if(!refreshToken)refresh.set(hash(rt),{clientId:client.client_id,grant,expires:sec()+refreshSeconds});
     access.set(hash(accessToken),{clientId:client.client_id,grant,expires:sec()+accessSeconds});
-    audit('token_issued',client.client_id);
+    persist();audit('token_issued',client.client_id);
     return {access_token:accessToken,token_type:'Bearer',expires_in:accessSeconds,refresh_token:rt,scope};
   };
   const provider={
     clientsStore:{
-      getClient:id=>clients.get(id),
+      getClient:id=>{assertStore();return clients.get(id);},
       registerClient:client=>{
-        if(clients.size>=64)throw new InvalidClientMetadataError('Client registration capacity reached');
+        assertStore();if(clients.size>=64)throw new InvalidClientMetadataError('Client registration capacity reached');
         if(!Array.isArray(client.redirect_uris)||!client.redirect_uris.length||client.redirect_uris.length>6||!client.redirect_uris.every(validCallback))throw new InvalidClientMetadataError('Only registered Claude and Google callback URLs are accepted');
         if(!['none','client_secret_post'].includes(client.token_endpoint_auth_method??'client_secret_post'))throw new InvalidClientMetadataError('Unsupported token endpoint authentication method');
         if(client.grant_types?.some(t=>!['authorization_code','refresh_token'].includes(t))||client.response_types?.some(t=>t!=='code'))throw new InvalidClientMetadataError('Unsupported grant or response type');
-        clients.set(client.client_id,client);audit('client_registered',client.client_id);return client;
+        clients.set(client.client_id,client);persist();audit('client_registered',client.client_id);return client;
       }
     },
     async authorize(client,params,res){
@@ -61,7 +66,7 @@ export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{
       // callback origin for the form's redirect, not arbitrary destinations.
       res.set('Referrer-Policy','strict-origin');
       res.set('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' "+new URL(params.redirectUri).origin+"; frame-ancestors 'none'");
-      res.status(200).type('html').send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Desktop Commander 授权</title><style>body{font:16px system-ui;max-width:520px;margin:64px auto;padding:24px}input,button{font:inherit;padding:10px;margin:8px 0;width:100%;box-sizing:border-box}</style><h1>授权 '+esc(platform)+'</h1><p>仅允许读取专门共享的工作区。不能运行终端命令、修改文件或访问其他目录。</p><p>在本机管理端生成一次性配对码，然后在此输入。不要使用你的 Google 或 Claude 密码。</p><form method="post" action="/consent"><input type="hidden" name="ticket" value="'+esc(ticket)+'"><label>一次性配对码<input type="password" name="pairing" required autocomplete="off" maxlength="128"></label><button type="submit">同意只读访问</button></form><p>关闭此页面可取消授权。</p></html>');
+      res.status(200).type('html').send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Desktop Commander 授权</title><style>body{font:16px system-ui;max-width:520px;margin:64px auto;padding:24px}input,button{font:inherit;padding:10px;margin:8px 0;width:100%;box-sizing:border-box}</style><h1>授权 '+esc(platform)+'</h1><p>仅允许读取专门共享的工作区。'+(deviceInfo?'同时允许读取已登记设备的在线状态、系统与硬件摘要。':'')+'不能运行终端命令、修改文件或访问其他目录。</p><p>在本机管理端生成一次性配对码，然后在此输入。不要使用你的 Google 或 Claude 密码。</p><form method="post" action="/consent"><input type="hidden" name="ticket" value="'+esc(ticket)+'"><label>一次性配对码<input type="password" name="pairing" required autocomplete="off" maxlength="128"></label><button type="submit">同意只读访问</button></form><p>关闭此页面可取消授权。</p></html>');
     },
     async challengeForAuthorizationCode(client,code){return codeRecord(client,code).params.codeChallenge;},
     async exchangeAuthorizationCode(client,code,_verifier,redirect,resourceUrl){
@@ -77,7 +82,7 @@ export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{
       return issue(client,v.grant,token);
     },
     async verifyAccessToken(token){
-      prune();const v=safeString(token)?access.get(hash(token)):null;
+      assertStore();prune();const v=safeString(token)?access.get(hash(token)):null;
       if(!v)throw new InvalidTokenError('Invalid or expired access token');
       return {token,clientId:v.clientId,scopes:[scope],expiresAt:v.expires,resource};
     },
@@ -86,7 +91,7 @@ export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{
       const v=access.get(hash(request.token))??refresh.get(hash(request.token));
       if(!v||v.clientId!==client.client_id)return;
       for(const map of [access,refresh])for(const [k,x] of map)if(x.grant===v.grant)map.delete(k);
-      audit('grant_revoked',client.client_id);
+      persist();audit('grant_revoked',client.client_id);
     }
   };
   const consent=async(req,res)=>{
@@ -144,15 +149,16 @@ export function filePairingConsumer(directory){
     }catch{return false;}finally{await fs.unlink(claim).catch(()=>{});}
   };
 }
-export async function createWebGateway({workspace,publicOrigin,port=0,consumePairing,audit=()=>{}}){
+export async function createWebGateway({workspace,publicOrigin,port=0,consumePairing,audit=()=>{},devices,authorizationDirectory}){
   const issuer=new URL(publicOrigin);
   if(issuer.port&&issuer.protocol==='https:'&&issuer.port!=='443')throw Error('Public HTTPS must use standard port 443');
   if(issuer.pathname!=='/'||issuer.search||issuer.hash||issuer.username||issuer.password||!(issuer.protocol==='https:'||issuer.protocol==='http:'&&issuer.hostname==='127.0.0.1'))throw Error('Use a canonical HTTPS origin (loopback HTTP only for local tests)');
   const resource=new URL('/mcp',issuer), metadataUrl=new URL('/.well-known/oauth-protected-resource/mcp',issuer);
+  const store=authorizationDirectory?openAuthorizationStore(authorizationDirectory,resource.href,JSON.stringify({policy:devices?"workspace+device-info-v1":"workspace-v1",workspace:await fs.realpath(workspace)})):undefined;
   const backendToken=nonce();
-  const backend=await createGateway({workspace,tokens:{web_gateway:backendToken}});
+  const backend=await createGateway({workspace,tokens:{web_gateway:backendToken},devices});
   const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
-  const auth=makeAuthorization({issuer,resource,consumePairing,audit});
+  const auth=makeAuthorization({issuer,resource,consumePairing,audit,deviceInfo:!!devices,store});
   const options={provider:auth.provider,issuerUrl:issuer,resourceServerUrl:resource,scopesSupported:[scope],resourceName:'Desktop Commander read-only workspace'};
   let active=0, consentAttempts=0, consentWindow=sec(), server;
   app.use((req,res,next)=>{
@@ -252,8 +258,18 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
     const workspace=process.env.DC_SHARED_WORKSPACE,publicOrigin=process.env.DC_WEB_PUBLIC_ORIGIN;
     const port=Number(process.env.DC_WEB_PORT??'8767');
     if(!Number.isInteger(port)||port<1024||port>65535)throw Error('Invalid port');
-    const gateway=await createWebGateway({workspace,publicOrigin,port,consumePairing:filePairingConsumer(directory),audit:(event,client)=>console.error(JSON.stringify({time:new Date().toISOString(),event,client}))});
+    let devices,receiver,timer;
+    if(process.env.DC_DEVICE_RECEIVER_CONFIG){
+      const c=await readAgentConfig(process.env.DC_DEVICE_RECEIVER_CONFIG);
+      devices=createDeviceRegistry();
+      let sampling=false;
+      const tick=async()=>{if(sampling)return;sampling=true;try{devices.update('mac',await collectSnapshot(workspace));}catch{console.error('Local device sample failed');}finally{sampling=false;}};
+      await tick();
+      receiver=await createReceiver({...c,registry:devices});
+      timer=setInterval(tick,25000);
+    }
+    const gateway=await createWebGateway({workspace,publicOrigin,port,devices,authorizationDirectory:directory,consumePairing:filePairingConsumer(directory),audit:(event,client)=>console.error(JSON.stringify({time:new Date().toISOString(),event,client}))});
     console.error('Web MCP origin configured: '+gateway.resource+' (loopback listener only)');
-    for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void gateway.close().then(()=>process.exit(0)));
+    for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void (async()=>{if(timer)clearInterval(timer);await gateway.close();if(receiver)await receiver.close();process.exit(0);})());
   }
 }

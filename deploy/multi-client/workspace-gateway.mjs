@@ -38,7 +38,11 @@ async function confined(root,value) {
   if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw Error('Outside workspace');
   return real;
 }
-export async function createGateway({workspace, tokens, port=0}) {
+export async function createGateway({workspace, tokens, port=0, devices}) {
+  const tools=devices?[...TOOL_DEFS,
+    {name:'list_connected_devices',description:'List the independently registered Mac and Windows agents, using recent authenticated heartbeats. This is not the original Desktop Commander Remote service.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},
+    {name:'get_device_system_info',description:'Read a device hardware and OS summary from its latest authenticated heartbeat. Offline devices have no current snapshot.',inputSchema:{type:'object',properties:{device_id:{type:'string',enum:['mac','windows']}},required:['device_id'],additionalProperties:false},annotations:{readOnlyHint:true}}
+  ]:TOOL_DEFS;
   if(typeof workspace!=='string'||!path.isAbsolute(workspace))throw Error('An absolute dedicated workspace is required');
   const root=await fs.realpath(workspace);
   if(!(await fs.stat(root)).isDirectory()||root===path.parse(root).root||root===await fs.realpath((await import('node:os')).default.homedir()))throw Error('Choose a dedicated workspace, not a drive root');
@@ -63,9 +67,11 @@ export async function createGateway({workspace, tokens, port=0}) {
       let body;try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{return reject(400,'Invalid JSON');}
       if(!body||Array.isArray(body)||typeof body!=='object')return reject(400,'Single JSON-RPC message required');
       mcp=new Server({name:'desktop-commander-workspace',version:'0.1.0'},{capabilities:{tools:{}}});
-      mcp.setRequestHandler(ListToolsRequestSchema,async()=>({tools:TOOL_DEFS}));
+      mcp.setRequestHandler(ListToolsRequestSchema,async()=>({tools}));
       mcp.setRequestHandler(CallToolRequestSchema,async({params})=>{
         try {
+          if(devices&&params.name==='list_connected_devices'&&Object.keys(params.arguments??{}).length===0)return response(JSON.stringify(devices.list()));
+          if(devices&&params.name==='get_device_system_info'&&Object.keys(params.arguments??{}).length===1)return response(JSON.stringify(devices.get(params.arguments.device_id)));
           if(!TOOL_DEFS.some(t=>t.name===params.name)||!params.arguments||Object.keys(params.arguments).length!==1)return response('Tool or arguments not permitted',true);
           const p=await confined(root,params.arguments.path);
           if(params.name==='list_workspace_directory'){

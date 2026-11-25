@@ -1,0 +1,34 @@
+// Local authenticated deployment smoke test. Only synthetic client credentials;
+// never prints tokens, pairing codes, client secrets, or authorization URLs.
+import assert from 'node:assert/strict';
+import {randomBytes,createHash} from 'node:crypto';
+import {mintPairing} from './web-gateway.mjs';
+const origin=process.env.DC_WEB_PUBLIC_ORIGIN,local=process.env.DC_SMOKE_URL,dir=process.env.DC_WEB_STATE_DIR;
+if(!origin||!local||!dir||new URL(local).hostname!=='127.0.0.1')throw Error('Configure local smoke endpoint and private state directory');
+const resource=origin+'/mcp',redirect='https://oauth-redirect.googleusercontent.com/r/dc-smoke-fixture';
+const req=(p,o={})=>fetch(local+p,{redirect:'manual',...o,signal:AbortSignal.timeout(10000)});
+const form=(p,d,h={})=>req(p,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...h},body:new URLSearchParams(d)});
+assert.equal((await req('/mcp')).status,401);
+const reg=await req('/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({redirect_uris:[redirect],token_endpoint_auth_method:'client_secret_post',grant_types:['authorization_code','refresh_token'],response_types:['code']})});
+assert.equal(reg.status,201);const c=await reg.json(),creds={client_id:c.client_id,client_secret:c.client_secret};
+let tokens;
+try{
+ const verifier=randomBytes(32).toString('base64url'),challenge=createHash('sha256').update(verifier).digest('base64url');
+ const q=new URLSearchParams({client_id:c.client_id,redirect_uri:redirect,response_type:'code',code_challenge:challenge,code_challenge_method:'S256',scope:'mcp',resource});
+ const p=await req('/authorize?'+q);assert.equal(p.status,200);const html=await p.text();assert(html.includes('系统与硬件摘要'));
+ const ticket=html.match(/name="ticket" value="([^"]+)"/)[1],pairing=await mintPairing(dir);
+ const grant=await form('/consent',{ticket,pairing},{Origin:origin});assert.equal(grant.status,303);
+ const code=new URL(grant.headers.get('location')).searchParams.get('code');
+ const response=await form('/token',{...creds,grant_type:'authorization_code',code,code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(response.status,200);tokens=await response.json();
+ const rpc=async(method,params)=>{
+  const r=await req('/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+tokens.access_token},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+  assert.equal(r.status,200);return (await r.json()).result;
+ };
+ assert.equal((await rpc('tools/list',{})).tools.length,4);
+ const call=async(name,args)=>JSON.parse((await rpc('tools/call',{name,arguments:args})).content[0].text);
+ let devices;
+ for(let i=0;i<8;i++){devices=await call('list_connected_devices',{});if(devices.every(d=>d.online))break;await new Promise(r=>setTimeout(r,4000));}
+ assert.equal(devices.length,2);assert(devices.every(d=>d.online),'Both devices must report');
+ for(const id of ['mac','windows']){const v=await call('get_device_system_info',{device_id:id});assert(v.online&&v.snapshot.platform);console.log(JSON.stringify({id:v.id,online:v.online,cpu:v.snapshot.cpuModel,logicalCpus:v.snapshot.logicalCpus,memoryBytes:v.snapshot.memoryBytes,gpus:v.snapshot.gpus,lastSeen:v.lastSeen}));}
+ console.log('LIVE_DEVICE_GATEWAY_PASS');
+}finally{if(tokens){const r=await form('/revoke',{...creds,token:tokens.refresh_token});assert.equal(r.status,200);}}

@@ -1,6 +1,6 @@
-# Browser-based AI connectors (preview)
+# Browser-based AI connectors and private device status
 
-This service is separate from the existing OpenAI tunnel and local stdio worker. It uses the existing MCP SDK for Streamable HTTP and OAuth server handlers, with a single-user authorization provider, restricted workspace tools, and a loopback-only listener. Do not expose the unrestricted local Desktop Commander worker.
+This service is separate from the existing OpenAI tunnel and local stdio worker. It uses the existing MCP SDK for Streamable HTTP and OAuth server handlers, with a single-user authorization provider, restricted workspace tools, and a loopback-only public HTTP listener. An optional separate private Tailscale listener receives signed device telemetry. Do not expose the unrestricted local Desktop Commander worker.
 
 ## Deployment checklist
 
@@ -20,17 +20,27 @@ Open https://gemini.google.com/devmode. Create a custom MCP app and enter the sa
 
 ## HTTPS using an existing Tailscale account (optional)
 
-Tailscale Serve alone is private and will not work for vendor cloud access. Funnel can publish a loopback port over HTTPS if the account and node policy permit it. Verify existing Serve/Funnel rules first; do not replace an existing service. Only after the local gateway and isolation checks succeed, enable Funnel for the dedicated test endpoint through the Tailscale account as needed. Use the exact node DNS hostname as DC_WEB_PUBLIC_ORIGIN, and the default HTTPS 443 port. Follow official instructions: https://tailscale.com/docs/features/tailscale-funnel . On this Mac the Funnel capability was not enabled at inspection time; no policy or public exposure has been changed.
+Tailscale Serve alone is private and will not work for vendor cloud access. Funnel can publish a loopback port over HTTPS if the account and node policy permit it. Verify existing Serve/Funnel rules first; do not replace an existing service. Only after the local gateway and isolation checks succeed, enable Funnel for the dedicated test endpoint through the Tailscale account as needed. Use the exact node DNS hostname as DC_WEB_PUBLIC_ORIGIN, and the default HTTPS 443 port. Follow official instructions: https://tailscale.com/docs/features/tailscale-funnel . Do not expose the private device receiver port through Funnel.
 
 ## Current features and limitations
 
 - OAuth discovery (protected resource and authorization server), DCR with redirect allowlist, authorization code with S256 PKCE, local one-time pairing (10 minutes), one-use authorization codes (2 minutes), access tokens (15 minutes), bounded refresh grants (7 days), client and resource binding, grant-wide revocation, request limits and minimal event audit.
-- Access and refresh tokens stored hashed in memory; registrations and grants are volatile and disappear when the service exits. This is an intentionally limited single-user preview, not a production authorization server. For persistent sessions, use a separately reviewed persistent OAuth provider, OS-protected secrets, recovery, and key rotation.
-- Public HTTP tool set is read-only: list_workspace_directory and read_workspace_text. No shell, system file access, write, config changes or device selection. Filename checks and realpath restrictions are not a complete sandbox against malicious concurrent filesystem changes. Use a separate restricted OS account/container before exposing actual sensitive data.
+- With the CLI private state directory, registrations and hashed access/refresh token records are persisted atomically using AES-256-GCM, bound to the resource URL, workspace real path and permission policy. The encryption key and ciphertext are separate files in the same OS-protected directory; this is not a Keychain/DPAPI-backed store. Pending consent requests and authorization codes are deliberately volatile. Refresh grants remain limited to seven days; changing workspace or permissions requires explicit reauthorization. This is a limited single-user authorization server, not a reviewed production identity provider.
+- Public HTTP tool set is read-only: list_workspace_directory and read_workspace_text, and when the private device receiver is configured, list_connected_devices and get_device_system_info. No shell, unrestricted system file access, write or config changes. Filename checks and realpath restrictions are not a complete sandbox against malicious concurrent filesystem changes. Use a separate restricted OS account/container before exposing actual sensitive data.
 - Endpoint accepts exact Gemini and Claude web origins only on protocol endpoints, with explicit CORS preflight and exposed authentication headers. Unrelated origins are rejected. The OAuth form checks same-origin consent. DCR supports client_secret_post and none via the installed SDK; client_secret_basic and published client-ID metadata documents are not implemented. Test platform compatibility with real accounts.
 - Audit events contain only time, action name and registered client ID; not request paths or contents, tokens, pairing codes or authorization codes.
-- No external reverse proxy, public DNS, provider account link, or automatic startup is provisioned by this code. Do not treat local protocol tests as real provider validation.
-- Stop the gateway to immediately invalidate in-memory grants, and disable the specific public edge rule when no longer needed.
+- Deployment of the HTTPS edge and per-user startup tasks is separate from this code. Do not treat local protocol tests as real provider account validation.
+- Stopping the gateway immediately stops tool access, but persisted grants survive a normal restart. Use OAuth revocation to invalidate a grant. Disable the specific Funnel route when no longer needed; do not reset unrelated Serve/Funnel rules.
+
+## Private Mac / Windows device status
+
+Configure a Tailscale-connected host and peer using their exact private IPv4 addresses (100.64.0.0/10), a randomly generated 32-byte base64url HMAC key, and a dedicated port (default 8769). Keep both JSON files in OS-protected private directories, outside the repository and shared workspace. The receiver configuration contains bind, expectedPeer, port and key. The Windows agent configuration contains url (http://PRIVATE_MAC_IP:8769/report), id ("windows"), workspace (absolute local fixture directory), and the same key. Never include either configuration in Git or share its contents in chat. Restrict Tailscale ACLs to the intended devices.
+
+Set DC_DEVICE_RECEIVER_CONFIG to the private receiver JSON path before starting the Mac gateway. On Windows set DC_DEVICE_AGENT_CONFIG to the private agent JSON path and run node deploy/multi-client/device-status.mjs. Reports are fixed-schema, signed, source-address restricted, and replay checked. A successful report updates a single device's last-seen time; the UI/API considers it offline after 90 seconds without an accepted report. The agent sends every 25 seconds and cannot receive remote commands. Only CPU, architecture, OS release, memory, workspace-volume disk space, GPU names and Node version are reported. OS release is the runtime/kernel version, not necessarily the UI product version. GPU names may include virtual adapters; GPU VRAM is not measured.
+
+For persistent operation, run the gateway under a user LaunchAgent on macOS (RunAtLoad, KeepAlive, explicit absolute Node and source paths, private logs), and run the Windows agent in a limited current-user logon scheduled task with a hidden WScript launcher. Use the OS service manager to inspect, stop, or restart only these dedicated services. No administrator or SYSTEM execution is needed. Mac must remain online for the public connector; a Windows agent may report offline during sleep or network loss. Do not forward port 8769 to the public edge. Local administrator provisioning is required.
+
+To validate an installed gateway, the optional smoke-devices.mjs script uses DC_WEB_PUBLIC_ORIGIN, DC_SMOKE_URL (loopback only) and DC_WEB_STATE_DIR. It generates a synthetic test registration and one-time pairing code, checks both authenticated device summaries, and revokes its grant. Run only during setup, not while the owner is pairing a real client.
 
 ## Regression tests
 
@@ -38,6 +48,9 @@ From the project root:
 
     node test/test-multi-client.mjs
     node test/test-web-gateway.mjs
+    node test/test-device-web-gateway.mjs
+    # Optional real Chromium form regression:
+    node test/test-web-gateway-browser.mjs
 
 The second test exercises both provider callback formats, anonymous rejection, metadata, DCR, consent, cross-origin denial, invalid PKCE, code replay, tool invocation, path isolation, cross-client token use and grant revocation against a loopback fixture. It does not access any provider account or production workspace.
 

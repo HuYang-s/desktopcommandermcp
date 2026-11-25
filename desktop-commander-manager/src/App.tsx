@@ -581,8 +581,8 @@ function App() {
                 <p>Claude Code 和 Gemini CLI 可使用各自的 mcp add 命令注册，详细说明见 deploy/multi-client/README.md。</p>
               </div>
               <div className="panel-card settings-card">
-                <h3>Claude / Gemini 网页版 · OAuth 预览</h3>
-                <p>新版网页接入层提供 OAuth 发现、动态客户端注册、PKCE、一次性配对、刷新令牌及撤销授权。仍仅监听 127.0.0.1，提供专门共享目录的两个只读工具；公网 HTTPS 和真实账号接入尚未部署。</p><div className="path-block"><span>部署指南（项目目录）</span><code>deploy/multi-client/WEB-CONNECTORS.md</code></div><div className="path-block"><span>本机 OAuth 网关启动命令（需先配置环境）</span><code>node deploy/multi-client/web-gateway.mjs</code></div>
+                <h3>Claude / Gemini 网页版 · 多设备接入</h3>
+                <p>网页接入层支持 OAuth 发现、动态客户端注册、PKCE、一次性配对、加密持久化及撤销授权。配置私网设备代理后，可发现 Mac / Windows 在线状态及系统硬件摘要；共享目录仍为只读。公网 HTTPS 与设备后台服务按部署指南配置。</p><div className="path-block"><span>部署指南（项目目录）</span><code>deploy/multi-client/WEB-CONNECTORS.md</code></div><div className="path-block"><span>本机 OAuth 网关启动命令（需先配置环境）</span><code>node deploy/multi-client/web-gateway.mjs</code></div>
               </div>
             </>
           )}

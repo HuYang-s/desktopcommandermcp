@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual,createHash } from 'node:crypto';
 import { promises as fs, constants } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -38,7 +38,7 @@ async function confined(root,value) {
   if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw Error('Outside workspace');
   return real;
 }
-export async function createGateway({workspace, tokens, port=0, devices, workspaceRouter, advanced=false, extended=false}) {
+export async function createGateway({workspace, tokens, port=0, devices, workspaceRouter, advanced=false, extended=false, managed=false, desktop=false}) {
   const tools=devices?[...TOOL_DEFS,
     {name:'list_connected_devices',description:'List the independently registered Mac and Windows agents, using recent authenticated heartbeats. This is not the original Desktop Commander Remote service.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},
     {name:'get_device_system_info',description:'Read a device hardware and OS summary from its latest authenticated heartbeat. Offline devices have no current snapshot.',inputSchema:{type:'object',properties:{device_id:{type:'string',enum:['mac','windows']}},required:['device_id'],additionalProperties:false},annotations:{readOnlyHint:true}}
@@ -51,6 +51,15 @@ export async function createGateway({workspace, tokens, port=0, devices, workspa
     add('search_device_workspace_text','Bounded literal search within the selected dedicated workspace.',{path:relative,query:{type:'string'}},['path','query']);
     add('request_device_text_write','Propose creation or replacement of a small TXT/MD/CSV/TSV file. Does not write the file until a local user approves on the target device. For replacement provide the current SHA256.',{operation:{type:'string',enum:['create','replace']},path:relative,content:{type:'string'},expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['operation','path','content'],false);
     add('get_device_operation_status','Get the status of your own proposed operation; a pending request is not an executed operation.',{request_id:{type:'string'}},['request_id']);
+    if(desktop){
+      add('request_device_desktop_action','Propose opening the dedicated shared folder, opening Calculator, or capturing the primary screen to a new PNG. The target user must locally approve. Capture may include private content and requires extended file permission to read. Launch request is not confirmation of a visible app.',{action:{type:'string',enum:['open_workspace','open_calculator','capture_primary_screen']},path:relative},['action'],false);
+    }
+    if(managed){
+      add('request_device_managed_task','Propose a fixed diagnostic subprocess, requiring target-device local approval. Writes a new report, never executes arbitrary commands.',{path:relative,task:{type:'string',enum:['performance_sample','system_inventory']}},['path','task'],false);
+      add('get_device_managed_task_status','Read the state of your own fixed diagnostic task.',{request_id:{type:'string'}},['request_id']);
+      add('cancel_device_managed_task','Cancel your own pending or queued diagnostic task, or request termination of its running managed subprocess.',{request_id:{type:'string'}},['request_id'],false);
+      add('request_cross_device_text_copy','Propose copying a small UTF-8 TXT/MD/CSV/TSV file from the other device to this destination device. Source SHA256 must match. Destination local approval required; no overwrite.',{source_device_id:device,source:relative,path:relative,expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['source_device_id','source','path','expected_sha256'],false);
+    }
     if(extended){
       add('get_device_binary_info','Get size and SHA256 of a supported non-executable document or image in the dedicated workspace (up to 8 MiB).',{path:relative},['path']);
       add('read_device_binary_chunk','Read up to 24 KiB as base64 with an expected SHA256. Use exact nextOffset to continue; not a downloadable attachment.',{path:relative,offset:{type:'integer',minimum:0},expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['path','offset','expected_sha256']);
@@ -91,14 +100,30 @@ export async function createGateway({workspace, tokens, port=0, devices, workspa
       mcp=new Server({name:'desktop-commander-workspace',version:'0.1.0'},{capabilities:{tools:{}}});
       const extendedNames=new Set(['get_device_binary_info','read_device_binary_chunk','cancel_device_operation','list_device_operation_history','request_device_binary_copy']);
       const extendedGrant=extended&&req.headers['x-dc-extended']==='1';
-      mcp.setRequestHandler(ListToolsRequestSchema,async()=>({tools:extendedGrant?tools:tools.filter(t=>!extendedNames.has(t.name))}));
+      const managedNames=new Set(['request_device_managed_task','get_device_managed_task_status','cancel_device_managed_task','request_cross_device_text_copy']);
+      const managedGrant=managed&&req.headers['x-dc-managed']==='1';
+      const desktopGrant=desktop&&req.headers['x-dc-desktop']==='1';
+      mcp.setRequestHandler(ListToolsRequestSchema,async()=>({tools:tools.filter(t=>(extendedGrant||!extendedNames.has(t.name))&&(managedGrant||!managedNames.has(t.name))&&(desktopGrant||t.name!=='request_device_desktop_action'))}));
       mcp.setRequestHandler(CallToolRequestSchema,async({params})=>{
         try {
           const operations={list_device_workspace:extendedGrant?'list_extended':'list',read_device_workspace_text:'read',search_device_workspace_text:'search',request_device_text_write:'request_write',get_device_operation_status:'status',...(advanced?{get_device_live_metrics:'metrics',list_device_processes:'processes',list_device_installed_apps:'apps',request_device_action:'request_action'}:{}),...(extendedGrant?{get_device_binary_info:'binary_info',read_device_binary_chunk:'binary_chunk',cancel_device_operation:'cancel',list_device_operation_history:'history',request_device_binary_copy:'request_action'}:{})};
+          if(managedGrant&&workspaceRouter&&params.name==='request_cross_device_text_copy'){
+            const actor=req.headers['x-dc-oauth-client'],a=params.arguments;
+            if(typeof actor!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(actor)||!a||Object.keys(a).length!==5||!['mac','windows'].includes(a.device_id)||!['mac','windows'].includes(a.source_device_id)||a.device_id===a.source_device_id||typeof a.source!=='string'||typeof a.path!=='string'||!/\.(txt|md|csv|tsv)$/i.test(a.source)||!/\.(txt|md|csv|tsv)$/i.test(a.path)||!/^[a-f0-9]{64}$/.test(a.expected_sha256))return response('Invalid copy request',true);
+            try{
+              const source=await workspaceRouter(a.source_device_id,actor,'read',{path:a.source});
+              if(source.sha256!==a.expected_sha256||typeof source.text!=='string'||Buffer.byteLength(source.text)>24*1024||createHash('sha256').update(source.text,'utf8').digest('hex')!==a.expected_sha256)return response('Source changed or exceeds text copy limit',true);
+              const proposal=await workspaceRouter(a.device_id,actor,'transfer_write',{path:a.path,content:source.text,source_device_id:a.source_device_id,source:a.source,sha256:a.expected_sha256});
+              return response(JSON.stringify({...proposal,sourceDevice:a.source_device_id,sourceSha256:a.expected_sha256,destinationDevice:a.device_id}));
+            }catch{return response('Cross-device copy denied or unavailable',true);}
+          }
+          if(desktopGrant)operations.request_device_desktop_action='desktop_request';
+          if(managedGrant)Object.assign(operations,{request_device_managed_task:'managed_request',get_device_managed_task_status:'managed_status',cancel_device_managed_task:'managed_cancel'});
           if(workspaceRouter&&Object.hasOwn(operations,params.name)){
             const actor=req.headers['x-dc-oauth-client'];
             if(typeof actor!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(actor)||!params.arguments)return response('Client identity or arguments missing',true);
             const {device_id,...args}=params.arguments;
+            if(params.name==='request_device_desktop_action'&&args.action==='capture_primary_screen'&&!extendedGrant)return response('Screenshot requires extended file permission',true);
             if(params.name==='request_device_action'&&!['mkdir','copy','diagnostic_report'].includes(args.operation))return response('Operation not permitted',true);
             if(params.name==='request_device_binary_copy'){
               if(Object.hasOwn(args,'operation'))return response('Unexpected argument',true);

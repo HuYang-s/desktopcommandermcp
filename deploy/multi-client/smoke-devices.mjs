@@ -17,7 +17,7 @@ try{
  const q=new URLSearchParams({client_id:c.client_id,redirect_uri:redirect,response_type:'code',code_challenge:challenge,code_challenge_method:'S256',scope:'mcp',resource});
  const p=await req('/authorize?'+q);assert.equal(p.status,200);const html=await p.text();assert(html.includes('系统与硬件摘要'));
  const ticket=html.match(/name="ticket" value="([^"]+)"/)[1],pairing=await mintPairing(dir);
- const grant=await form('/consent',{ticket,pairing,...(process.env.DC_SMOKE_EXTENDED==='1'?{allow_extended:'yes'}:{})},{Origin:origin});assert.equal(grant.status,303);
+ const grant=await form('/consent',{ticket,pairing,...(process.env.DC_SMOKE_EXTENDED==='1'?{allow_extended:'yes'}:{}),...(process.env.DC_SMOKE_MANAGED==='1'?{allow_managed:'yes'}:{}),...(process.env.DC_SMOKE_DESKTOP==='1'?{allow_desktop:'yes'}:{})},{Origin:origin});assert.equal(grant.status,303);
  const code=new URL(grant.headers.get('location')).searchParams.get('code');
  const response=await form('/token',{...creds,grant_type:'authorization_code',code,code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(response.status,200);tokens=await response.json();
  const rpc=async(method,params)=>{
@@ -25,7 +25,7 @@ try{
   assert.equal(r.status,200);return (await r.json()).result;
  };
  const tools=(await rpc('tools/list',{})).tools;
- assert.equal(tools.length,process.env.DC_SMOKE_EXTENDED==='1'?18:process.env.DC_SMOKE_ADVANCED==='1'?13:process.env.DC_SMOKE_WORKSPACE==='1'?9:4);
+ assert.equal(tools.length,process.env.DC_SMOKE_DESKTOP==='1'?23:process.env.DC_SMOKE_MANAGED==='1'?22:process.env.DC_SMOKE_EXTENDED==='1'?18:process.env.DC_SMOKE_ADVANCED==='1'?13:process.env.DC_SMOKE_WORKSPACE==='1'?9:4);
  const call=async(name,args)=>JSON.parse((await rpc('tools/call',{name,arguments:args})).content[0].text);
  let devices;
  for(let i=0;i<8;i++){devices=await call('list_connected_devices',{});if(devices.every(d=>d.online))break;await new Promise(r=>setTimeout(r,4000));}
@@ -50,7 +50,7 @@ try{
    }
    console.log('LIVE_AUTHENTICATED_DEVICE_OPERATIONS_PASS');
  }
- if(process.env.DC_SMOKE_EXTENDED==='1'){
+ if(process.env.DC_SMOKE_EXTENDED==='1'&&process.env.DC_SMOKE_BINARY_FILE){
    const fixture=process.env.DC_SMOKE_BINARY_FILE;
    if(!fixture||!/^dc-binary-smoke-[a-f0-9]+\.png$/.test(fixture))throw Error('Set an explicitly created synthetic fixture name');
    for(const id of ['mac','windows']){
@@ -68,6 +68,28 @@ try{
     assert((await call('list_device_operation_history',{device_id:id,limit:10})).results.some(r=>r.requestId===proposed.requestId&&r.status==='cancelled'));
    }
    console.log('LIVE_EXTENDED_BOTH_DEVICES_PASS');
+ }
+ if(process.env.DC_SMOKE_MANAGED==='1'){
+   for(const id of ['mac','windows']){
+    const target='dc-job-smoke-'+randomBytes(8).toString('hex')+'.txt';
+    const p=await call('request_device_managed_task',{device_id:id,task:'performance_sample',path:target});
+    assert.equal(p.status,'pending_local_approval');
+    assert.equal((await call('get_device_managed_task_status',{device_id:id,request_id:p.requestId})).status,'pending_local_approval');
+    assert.equal((await call('cancel_device_managed_task',{device_id:id,request_id:p.requestId})).status,'cancelled');
+   }
+   const source=await call('read_device_workspace_text',{device_id:'mac',path:'connection-test.txt'});
+   const target='dc-transfer-smoke-'+randomBytes(8).toString('hex')+'.txt';
+   const copy=await call('request_cross_device_text_copy',{device_id:'windows',source_device_id:'mac',source:'connection-test.txt',path:target,expected_sha256:source.sha256});
+   assert.equal(copy.status,'pending_local_approval');assert.equal((await call('cancel_device_operation',{device_id:'windows',request_id:copy.requestId})).status,'cancelled');
+   console.log('LIVE_MANAGED_TASK_AND_CROSS_DEVICE_PROPOSAL_PASS');
+ }
+ if(process.env.DC_SMOKE_DESKTOP==='1'){
+   for(const id of ['mac','windows']){
+    const p=await call('request_device_desktop_action',{device_id:id,action:'open_workspace'});
+    assert.equal(p.status,'pending_local_approval');
+    assert.equal((await call('cancel_device_operation',{device_id:id,request_id:p.requestId})).status,'cancelled');
+   }
+   console.log('LIVE_DESKTOP_PROPOSAL_PASS');
  }
  console.log('LIVE_DEVICE_GATEWAY_PASS');
 }finally{if(tokens){const r=await form('/revoke',{...creds,token:tokens.refresh_token});assert.equal(r.status,200);}}

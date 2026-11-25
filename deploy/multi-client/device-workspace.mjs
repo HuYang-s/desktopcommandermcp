@@ -6,6 +6,8 @@ import { randomUUID, createHash } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import {collectMetrics,listProcesses,listInstalledApps} from './device-diagnostics.mjs';
+import {executeManagedTask,managedTasks} from './managed-jobs.mjs';
+import {performDesktopAction,desktopActions} from './desktop-actions.mjs';
 
 const MAX=128*1024, WRITE_MAX=24*1024, TTL=10*60*1000, RETAIN=24*60*60*1000;
 const denied=/^(?:\..*|.*(?:credential|secret|token|password|private[-_]?key).*)$/i;
@@ -73,6 +75,7 @@ async function atomic(file,data){
 const validateRequest=(r)=>{
  if(!r||!uuid.test(r.id)||!actorOK(r.actor)||!Number.isSafeInteger(r.createdAt)||r.expiresAt!==r.createdAt+TTL||!parts(r.path).length)throw Error('Invalid operation');
  if(['create','replace'].includes(r.operation)){
+  if(r.provenance&&(r.operation!=='create'||!['mac','windows'].includes(r.provenance.device)||!writeExt.test(r.provenance.path)||!parts(r.provenance.path).length||!/^[a-f0-9]{64}$/.test(r.provenance.sha256)||sha(r.content)!==r.provenance.sha256))throw Error('Invalid transfer provenance');
   if(typeof r.content!=='string'||Buffer.byteLength(r.content)>WRITE_MAX||r.content.includes('\0')||!writeExt.test(r.path)||r.operation==='replace'&&!/^[a-f0-9]{64}$/.test(r.expectedSha256)||r.operation==='create'&&r.expectedSha256!==null)throw Error('Invalid text write');
  }else if(r.operation==='mkdir'){
   if(r.content!==''||r.expectedSha256!==null)throw Error('Invalid directory request');
@@ -80,6 +83,10 @@ const validateRequest=(r)=>{
   if(r.content!==''||!writeExt.test(r.path)||!writeExt.test(r.source)||!parts(r.source).length||r.source===r.path||!/^[a-f0-9]{64}$/.test(r.expectedSha256))throw Error('Invalid copy request');
  }else if(r.operation==='copy_binary'){
   if(r.content!==''||!binaryExt.test(r.path)||!binaryExt.test(r.source)||!parts(r.source).length||r.source===r.path||path.extname(r.path).toLowerCase()!==path.extname(r.source).toLowerCase()||!/^[a-f0-9]{64}$/.test(r.expectedSha256))throw Error('Invalid binary copy');
+ }else if(r.operation==='desktop_action'){
+  if(r.content!==''||r.expectedSha256!==null||!desktopActions.includes(r.action)||r.action==='capture_primary_screen'&&!r.path.endsWith('.png')||r.action!=='capture_primary_screen'&&r.path!=='desktop-action')throw Error('Invalid desktop action');
+ }else if(r.operation==='managed_task'){
+  if(r.content!==''||!r.path.endsWith('.txt')||r.expectedSha256!==null||!managedTasks.includes(r.task))throw Error('Invalid managed task');
  }else if(r.operation==='diagnostic_report'){
   if(r.content!==''||!r.path.endsWith('.txt')||r.expectedSha256!==null||!['metrics','processes','apps'].includes(r.task))throw Error('Invalid diagnostic task');
  }else throw Error('Invalid operation');
@@ -91,7 +98,7 @@ async function exclusiveFile(file,data){
  finally{if(h)await h.close().catch(()=>{});await fs.unlink(temp).catch(()=>{});}
 }
 async function nonexistent(file){try{await fs.lstat(file);throw Error('Destination exists');}catch(e){if(e.code!=='ENOENT')throw e;}}
-export async function createWorkspaceService({workspace,approvalDirectory}){
+export async function createWorkspaceService({workspace,approvalDirectory,desktopExecutor=performDesktopAction}){
  const root=await rootDirectory(workspace),state=await rootDirectory(approvalDirectory,true);
  if(inside(root,state)||inside(state,root))throw Error('Approval state must be separate from workspace');
  const record=(id,suffix)=>{if(!uuid.test(id))throw Error('Invalid request ID');return path.join(state,id+'.'+suffix+'.json');};
@@ -99,15 +106,18 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
  async function cleanup(enforceCapacity=false){
   const files=await fs.readdir(state);let pending=0,retained=0;
   for(const file of files){
-   if(!/^[a-f0-9-]{36}\.(pending|claimed|result)\.json$/i.test(file))continue;
+   if(!/^[a-f0-9-]{36}\.(pending|claimed|result|queued|running|cancel)\.json$/i.test(file))continue;
    const p=path.join(state,file);let s;try{s=await fs.lstat(p);}catch(e){if(e.code==='ENOENT')continue;throw e;}
    if(!s.isFile()||s.isSymbolicLink())continue;
    const age=Date.now()-s.mtimeMs;
    if(age>RETAIN)await fs.unlink(p).catch(()=>{});
-   else{retained++;if(file.endsWith('.pending.json')&&age<TTL)pending++;}
+   else{retained++;if(file.endsWith('.pending.json')&&age<TTL||file.endsWith('.queued.json')||file.endsWith('.running.json'))pending++;}
   }
   if(enforceCapacity&&retained>=200)throw Error("Approval history capacity reached");
   return pending;
+ }
+ async function finishManaged(r,status,hash){
+  await atomic(record(r.id,'result'),JSON.stringify({id:r.id,actor:r.actor,operation:r.operation,path:r.path,task:r.task,status,completedAt:Date.now(),...(hash?{sha256:hash}:{})}));
  }
  let creating=false;
  return {
@@ -154,7 +164,7 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
    if(!actorOK(actor))throw Error('Invalid actor');
    const r=await this.inspect(id);if(r.actor!==actor)throw Error('Request not found');
    await fs.rename(record(id,'pending'),record(id,'claimed'));
-   await atomic(record(id,'result'),JSON.stringify({id,actor,operation:r.operation,path:r.path,status:'cancelled',completedAt:Date.now()}));
+   await atomic(record(id,'result'),JSON.stringify({id,actor,operation:r.operation,path:r.path,...(r.task?{task:r.task}:{}),status:'cancelled',completedAt:Date.now()}));
    await fs.unlink(record(id,'claimed')).catch(()=>{});
    return {requestId:id,status:'cancelled'};
   },
@@ -175,7 +185,7 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
    if(creating)throw Error('Approval queue busy');creating=true;
    try{
     const createdAt=Date.now(),r=validateRequest({id:randomUUID(),actor,createdAt,expiresAt:createdAt+TTL,operation:args.operation,path:args.path,content:'',expectedSha256:args.expected_sha256??null,...(args.source?{source:args.source}:{}),...(args.task?{task:args.task}:{})});
-    if(!['mkdir','copy','copy_binary','diagnostic_report'].includes(r.operation))throw Error('Invalid action');
+    if(!['mkdir','copy','copy_binary','diagnostic_report','managed_task'].includes(r.operation))throw Error('Invalid action');
     if(await cleanup(true)>=20)throw Error('Too many pending requests');
     await nonexistent(await resolve(root,r.path,true));
     if(r.operation==='copy'&&(await read(root,r.source)).sha256!==r.expectedSha256)throw Error('Source changed');
@@ -184,10 +194,22 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
     return {requestId:r.id,status:'pending_local_approval',expiresAt:new Date(r.expiresAt).toISOString(),operation:r.operation,path:r.path};
    }finally{creating=false;}
   },
-  async requestWrite(actor,args){
+  async requestDesktop(actor,args){
    if(creating)throw Error('Approval queue busy');creating=true;
    try{
-    const createdAt=Date.now(),r=validateRequest({id:randomUUID(),actor,createdAt,expiresAt:createdAt+TTL,operation:args.operation,path:args.path,content:args.content,expectedSha256:args.expected_sha256??null});
+    if(!desktopActions.includes(args.action)||args.action==='capture_primary_screen'&&typeof args.path!=='string'||args.action!=='capture_primary_screen'&&args.path!==undefined)throw Error('Invalid desktop action');
+    const createdAt=Date.now(),r=validateRequest({id:randomUUID(),actor,createdAt,expiresAt:createdAt+TTL,operation:'desktop_action',action:args.action,path:args.path??'desktop-action',content:'',expectedSha256:null});
+    if(await cleanup(true)>=20)throw Error('Too many pending requests');
+    if(r.action==='capture_primary_screen')await nonexistent(await resolve(root,r.path,true));
+    await atomic(record(r.id,'pending'),JSON.stringify(r));
+    return {requestId:r.id,status:'pending_local_approval',action:r.action,path:r.path,expiresAt:new Date(r.expiresAt).toISOString()};
+   }finally{creating=false;}
+  },
+  async requestWrite(actor,args,provenance){
+   if(!['create','replace'].includes(args.operation))throw Error('Invalid text write operation');
+   if(creating)throw Error('Approval queue busy');creating=true;
+   try{
+    const createdAt=Date.now(),r=validateRequest({id:randomUUID(),actor,createdAt,expiresAt:createdAt+TTL,operation:args.operation,path:args.path,content:args.content,expectedSha256:args.expected_sha256??null,...(provenance?{provenance}:{})});
     if(await cleanup(true)>=20)throw Error('Too many pending requests');
     const f=await resolve(root,r.path,r.operation==='create');
     if(r.operation==='create'){try{await fs.lstat(f);throw Error('Destination exists');}catch(e){if(e.code!=='ENOENT')throw e;}}
@@ -196,11 +218,73 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
     return {requestId:r.id,status:'pending_local_approval',expiresAt:new Date(r.expiresAt).toISOString(),operation:r.operation,path:r.path};
    }finally{creating=false;}
   },
+  async managedStatus(actor,id){
+   if(!actorOK(actor))throw Error('Invalid actor');
+   for(const suffix of ['result','running','queued','claimed','pending']){
+    const r=await get(id,suffix);
+    if(r?.actor===actor&&r.operation==='managed_task'){
+     const status=suffix==='result'?r.status:suffix==='running'?(await get(id,'cancel')?'cancel_requested':'running'):suffix==='queued'?'queued':suffix==='claimed'?'execution_uncertain':r.expiresAt<Date.now()?'expired':'pending_local_approval';
+     return {requestId:id,status,task:r.task??null,path:r.path,...(r.sha256?{sha256:r.sha256}:{})};
+    }
+   }
+   throw Error('Managed task not found');
+  },
+  async cancelManaged(actor,id){
+   const current=await this.managedStatus(actor,id);
+   if(current.status==='pending_local_approval')return this.cancel(actor,id);
+   if(current.status==='queued'){
+    const r=await get(id,'queued');
+    if(!r||r.actor!==actor)return this.managedStatus(actor,id);
+    try{await fs.rename(record(id,'queued'),record(id,'claimed'));}
+    catch(e){if(e.code==='ENOENT')return this.managedStatus(actor,id);throw e;}
+    await finishManaged(r,'cancelled');await fs.unlink(record(id,'claimed')).catch(()=>{});
+    return {requestId:id,status:'cancelled'};
+   }
+   if(current.status==='running'||current.status==='cancel_requested'){
+    await atomic(record(id,'cancel'),JSON.stringify({id,actor}));
+    return {requestId:id,status:'cancel_requested'};
+   }
+   return current;
+  },
+  async recoverManagedJobs(){
+   for(const f of await fs.readdir(state)){
+    if(!f.endsWith('.running.json'))continue;
+    const id=f.slice(0,-13);if(!uuid.test(id))continue;
+    const r=await get(id,'running');if(!r||r.operation!=='managed_task')continue;
+    if(!await get(id,'result'))await finishManaged(r,'interrupted_uncertain');
+    await fs.unlink(record(id,'running')).catch(()=>{});
+    await fs.unlink(record(id,'cancel')).catch(()=>{});
+   }
+  },
+  async runNextManagedJob(stopping=()=>false){
+   for(const f of await fs.readdir(state)){
+    if(!f.endsWith('.queued.json'))continue;
+    const id=f.slice(0,-12);if(!uuid.test(id))continue;
+    try{await fs.rename(record(id,'queued'),record(id,'running'));}catch(e){if(e.code==='ENOENT')continue;throw e;}
+    let r;
+    try{
+     r=validateRequest(await get(id,'running'));
+     if(r.operation!=='managed_task'||r.id!==id)throw Error('Invalid job');
+     if(await get(id,'result'))continue;
+     if(!Number.isSafeInteger(r.approvedAt)||Date.now()-r.approvedAt>120000){await finishManaged(r,'expired');continue;}
+     const f=await resolve(root,r.path,true);await nonexistent(f);
+     const cancelled=async()=>stopping()||!!await get(id,'cancel');
+     const out=await executeManagedTask({task:r.task,workspace:root,cancelled});
+     if(out.status==='completed'){
+      if(await cancelled()){await finishManaged(r,'cancelled');continue;}
+      await exclusiveFile(await resolve(root,r.path,true),out.data);
+      await finishManaged(r,'completed',out.sha256);
+     }else await finishManaged(r,out.status);
+    }catch{if(r?.id===id)await finishManaged(r,'failed_precondition_or_io');}
+    finally{if(await get(id,'result')){await fs.unlink(record(id,'running')).catch(()=>{});await fs.unlink(record(id,'cancel')).catch(()=>{});}}
+    return;
+   }
+  },
   async status(actor,id){
    if(!actorOK(actor))throw Error('Invalid actor');
-   for(const suffix of ['result','claimed','pending']){
+   for(const suffix of ['result','running','queued','claimed','pending']){
     const r=await get(id,suffix);
-    if(r&&r.actor===actor)return {requestId:id,status:suffix==='result'?r.status:suffix==='claimed'?'execution_uncertain':r.expiresAt<Date.now()?'expired':'pending_local_approval',...(suffix==='result'&&r.sha256?{sha256:r.sha256}:{})};
+    if(r&&r.actor===actor)return {requestId:id,status:suffix==='result'?r.status:suffix==='running'?'running':suffix==='queued'?'queued':suffix==='claimed'?'execution_uncertain':r.expiresAt<Date.now()?'expired':'pending_local_approval',...(suffix==='result'&&r.sha256?{sha256:r.sha256}:{})};
    }
    throw Error('Request not found');
   },
@@ -214,10 +298,30 @@ export async function createWorkspaceService({workspace,approvalDirectory}){
    const r=await this.inspect(id);
    if(expectedDigest&&sha(JSON.stringify(r))!==expectedDigest)throw Error('Request changed after review');
    await fs.rename(record(id,'pending'),record(id,'claimed')); // single execution claim
-   let result={id,actor:r.actor,operation:r.operation,path:r.path,status:'denied',completedAt:Date.now()};
+   let result={id,actor:r.actor,operation:r.operation,path:r.path,...(r.task?{task:r.task}:{}),...(r.action?{action:r.action}:{}),status:'denied',completedAt:Date.now()};
    try{
     if(allow){
+     if(r.operation==='desktop_action'){
+      if(r.action==='capture_primary_screen')await nonexistent(await resolve(root,r.path,true));
+      const out=await desktopExecutor({action:r.action,workspace:root,state});
+      if(r.action==='capture_primary_screen'){
+       if(out.status!=='completed'||!Buffer.isBuffer(out.data)||out.data.length<8||out.data.length>FILE_MAX||!out.data.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw Error('Capture failed');
+       await exclusiveFile(await resolve(root,r.path,true),out.data);
+       result={...result,status:'completed',sha256:sha(out.data)};
+      }else{
+       if(out.status!=='launch_requested')throw Error('Launch failed');
+       result={...result,status:'launch_requested'};
+      }
+      await atomic(record(id,'result'),JSON.stringify(result));await fs.unlink(record(id,'claimed')).catch(()=>{});
+      return {requestId:id,status:result.status,sha256:result.sha256};
+     }
      const f=await resolve(root,r.path,r.operation!=='replace');
+     if(r.operation==='managed_task'){
+      await nonexistent(f);
+      await atomic(record(id,'queued'),JSON.stringify({...r,approvedAt:Date.now()}));
+      await fs.unlink(record(id,'claimed')).catch(()=>{});
+      return {requestId:id,status:'queued'};
+     }
      let data=Buffer.from(r.content,'utf8');
      if(r.operation==='mkdir'){
       await fs.mkdir(f,{mode:0o700});

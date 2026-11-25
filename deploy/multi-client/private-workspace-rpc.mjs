@@ -5,6 +5,7 @@ import { randomBytes,createHmac,timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { readAgentConfig } from './device-status.mjs';
 import { createWorkspaceService } from './device-workspace.mjs';
+import { startManagedWorker } from './managed-jobs.mjs';
 
 const MAX_REQ=65536,MAX_RES=1024*1024,WINDOW=30000;
 const validKey=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{43}$/.test(x);
@@ -34,6 +35,11 @@ export async function dispatchWorkspace(service,actor,operation,args){
   case 'binary_chunk':if(exact(args,['path','offset','expected_sha256']))return service.binaryChunk(args.path,args.offset,args.expected_sha256);break;
   case 'cancel':if(exact(args,['request_id']))return service.cancel(actor,args.request_id);break;
   case 'history':if(exact(args,['limit']))return service.history(actor,args.limit);break;
+  case 'managed_request':if(exact(args,['task','path']))return service.requestAction(actor,{...args,operation:'managed_task'});break;
+  case 'transfer_write':if(exact(args,['path','content','source_device_id','source','sha256']))return service.requestWrite(actor,{operation:'create',path:args.path,content:args.content},{device:args.source_device_id,path:args.source,sha256:args.sha256});break;
+  case 'managed_status':if(exact(args,['request_id']))return service.managedStatus(actor,args.request_id);break;
+  case 'desktop_request':if(exact(args,['action'],['path']))return service.requestDesktop(actor,args);break;
+  case 'managed_cancel':if(exact(args,['request_id']))return service.cancelManaged(actor,args.request_id);break;
   case 'request_action':
    if(args?.operation==='mkdir'&&exact(args,['operation','path'])||['copy','copy_binary'].includes(args?.operation)&&exact(args,['operation','path','source','expected_sha256'])||args?.operation==='diagnostic_report'&&exact(args,['operation','path','task']))return service.requestAction(actor,args);
    break;
@@ -99,6 +105,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
  const c=await readAgentConfig(process.env.DC_WORKSPACE_AGENT_CONFIG);
  const service=await createWorkspaceService(c);
  const server=await createPrivateWorkspaceRPC({...c,service});
+ const worker=await startManagedWorker(service);
  console.error('Private workspace agent ready');
- for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void server.close().then(()=>process.exit(0)));
+ for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void (async()=>{await worker.close();await server.close();process.exit(0);})());
 }

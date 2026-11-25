@@ -70,6 +70,16 @@ An authenticated client can cancel its own pending request before it is claimed;
 
 For the extended live smoke test use DC_SMOKE_EXTENDED=1 in addition to the advanced/workspace flags and DC_SMOKE_BINARY_FILE pointing to a newly created synthetic PNG with the same relative name on both devices. Do not run during user pairing. The test revokes its synthetic grant and cancels its copy requests.
 
+## Managed jobs and local desktop actions (independent opt-in grants)
+
+Enable DC_MANAGED_DEVICE_OPS=1 with advanced and extended mode after updating both agents. The optional OAuth checkbox enables the four managed tools, not an unrestricted shell. Existing grants keep their original permissions. Each task requires local approval, queues for up to 120 seconds after approval, runs one fixed diagnostic subprocess per device for at most 45 seconds, and limits stdout to 128 KiB. Tasks are performance_sample (five samples) and system_inventory. Cancellation can terminate the managed child; it is not general process management or a guarantee that all OS helper descendants have exited instantly. Recovery does not repeat interrupted work. Verify uncertain outcomes manually.
+
+Cross-device text copies support TXT/MD/CSV/TSV up to 24 KiB, require source SHA256, and preserve the captured source bytes with provenance in the target's private approval record. Destination approval is mandatory and existing files are never overwritten. This is a captured snapshot, not synchronization. No cross-device binary upload is implemented.
+
+Enable DC_DESKTOP_DEVICE_OPS=1 only with managed mode. The independent desktop checkbox permits requests to open the dedicated workspace, open Calculator, or capture the primary display to a new PNG. The latter additionally requires extended file permission. The local approval process invokes the OS command in the interactive user context; a successful launch request is not proof that a window is visible. A screenshot can contain private data and is published into the shared workspace immediately after explicit local approval; close sensitive windows first. Any authorized extended client can read that shared PNG. Screen recording permission on macOS and an interactive desktop on Windows are required; no permissions are bypassed. No arbitrary application arguments, arbitrary shell, mouse/keyboard injection, or software installation are exposed.
+
+For the deployment smoke test set DC_SMOKE_MANAGED=1 and DC_SMOKE_DESKTOP=1 together with DC_SMOKE_EXTENDED=1, DC_SMOKE_ADVANCED=1 and DC_SMOKE_WORKSPACE=1. Optionally supply a synthetic binary fixture as described above. The test submits and cancels task/desktop/copy proposals, and does not capture the screen or approve real user requests.
+
 ## Regression tests
 
 From the project root:
@@ -81,6 +91,8 @@ From the project root:
     node test/test-approval-ui.mjs
     node test/test-device-operations.mjs
     node test/test-extended-device-operations.mjs
+    node test/test-managed-device-operations.mjs
+    node test/test-desktop-actions.mjs
     # Optional real Chromium form regression:
     node test/test-web-gateway-browser.mjs
 

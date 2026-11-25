@@ -24,7 +24,8 @@ async function load(){
 async function show(id){
  const r=await api('/api/request?id='+encodeURIComponent(id));selected=r;
  $('meta').textContent='申请者：'+r.request.actor+' | '+r.request.operation+' | '+r.request.path+' | '+r.request.id+' | 原文件 SHA256：'+(r.request.expectedSha256||'新文件');
- $('content').textContent=r.request.operation==='mkdir'?'Create directory: '+r.request.path:['copy','copy_binary'].includes(r.request.operation)?'Copy '+r.request.source+' → '+r.request.path+'\nSource SHA256: '+r.request.expectedSha256:r.request.operation==='diagnostic_report'?'Run fixed local diagnostic: '+r.request.task+'\nSave report to: '+r.request.path:r.request.content;$('confirm').value='';$('detail').hidden=false;
+ if(r.request.provenance)$('meta').textContent+=' | 源设备：'+r.request.provenance.device+' | 源文件：'+r.request.provenance.path+' | 源 SHA256：'+r.request.provenance.sha256;
+ $('content').textContent=r.request.operation==='desktop_action'?(r.request.action==='capture_primary_screen'?'警告：批准后将截取目标电脑主屏幕，并立即将 PNG 保存到共享目录。请先关闭或隐藏任何敏感窗口。目标：'+r.request.path:'请求本机打开：'+r.request.action+'。启动请求不代表应用已成功显示。'):r.request.operation==='mkdir'?'Create directory: '+r.request.path:['copy','copy_binary'].includes(r.request.operation)?'Copy '+r.request.source+' → '+r.request.path+'\nSource SHA256: '+r.request.expectedSha256:['diagnostic_report','managed_task'].includes(r.request.operation)?'Run fixed local diagnostic (managed task queues for background execution): '+r.request.task+'\nSave report to: '+r.request.path:r.request.content;$('confirm').value='';$('detail').hidden=false;
 }
 async function decide(action){
  if(!selected)return;

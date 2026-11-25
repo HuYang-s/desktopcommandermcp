@@ -92,6 +92,10 @@ The local control center now contains two additional panels. Application invento
 
 The local task panel creates performance_sample or system_inventory proposals with a simple new .txt filename. The local operator must still approve the proposal; normal managed worker limits and no-overwrite checks apply. This does not support arbitrary commands or custom executables. Reopen the existing desktop shortcut to load the updated UI, without restarting the public gateway.
 
+## Browser client proposal compatibility
+
+For request_device_managed_task, the report path is optional. Omitting it (or supplying null or an empty string) creates a unique relative .txt report filename. For request_device_desktop_action, omit path for opening the workspace or Calculator; null and empty strings are treated as omitted, and "." is accepted only for opening the configured workspace. Screen capture still requires a new relative .png path and extended permission. Unknown parameters, arbitrary paths and unlisted tasks remain rejected. The gateway returns fixed diagnostic error codes for these two proposal tools and logs only the classification, not submitted values or file contents. The live smoke test exercises omitted report paths and "." for workspace opening, then cancels its synthetic proposals. Existing OAuth grants are unchanged.
+
 ## Regression tests
 
 From the project root:

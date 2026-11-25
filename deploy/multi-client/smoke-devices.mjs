@@ -71,8 +71,8 @@ try{
  }
  if(process.env.DC_SMOKE_MANAGED==='1'){
    for(const id of ['mac','windows']){
-    const target='dc-job-smoke-'+randomBytes(8).toString('hex')+'.txt';
-    const p=await call('request_device_managed_task',{device_id:id,task:'performance_sample',path:target});
+    const p=await call('request_device_managed_task',{device_id:id,task:'performance_sample'});
+    assert(/^dc-performance-sample-[a-f0-9]{24}\.txt$/.test(p.path));
     assert.equal(p.status,'pending_local_approval');
     assert.equal((await call('get_device_managed_task_status',{device_id:id,request_id:p.requestId})).status,'pending_local_approval');
     assert.equal((await call('cancel_device_managed_task',{device_id:id,request_id:p.requestId})).status,'cancelled');
@@ -85,7 +85,7 @@ try{
  }
  if(process.env.DC_SMOKE_DESKTOP==='1'){
    for(const id of ['mac','windows']){
-    const p=await call('request_device_desktop_action',{device_id:id,action:'open_workspace'});
+    const p=await call('request_device_desktop_action',{device_id:id,action:'open_workspace',path:'.'});
     assert.equal(p.status,'pending_local_approval');
     assert.equal((await call('cancel_device_operation',{device_id:id,request_id:p.requestId})).status,'cancelled');
    }

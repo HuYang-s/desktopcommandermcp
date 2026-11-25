@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { timingSafeEqual,createHash } from 'node:crypto';
+import { timingSafeEqual,createHash,randomBytes } from 'node:crypto';
 import { promises as fs, constants } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -38,7 +38,7 @@ async function confined(root,value) {
   if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw Error('Outside workspace');
   return real;
 }
-export async function createGateway({workspace, tokens, port=0, devices, workspaceRouter, advanced=false, extended=false, managed=false, desktop=false}) {
+export async function createGateway({workspace, tokens, port=0, devices, workspaceRouter, advanced=false, extended=false, managed=false, desktop=false, audit=()=>{}}) {
   const tools=devices?[...TOOL_DEFS,
     {name:'list_connected_devices',description:'List the independently registered Mac and Windows agents, using recent authenticated heartbeats. This is not the original Desktop Commander Remote service.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},
     {name:'get_device_system_info',description:'Read a device hardware and OS summary from its latest authenticated heartbeat. Offline devices have no current snapshot.',inputSchema:{type:'object',properties:{device_id:{type:'string',enum:['mac','windows']}},required:['device_id'],additionalProperties:false},annotations:{readOnlyHint:true}}
@@ -52,10 +52,10 @@ export async function createGateway({workspace, tokens, port=0, devices, workspa
     add('request_device_text_write','Propose creation or replacement of a small TXT/MD/CSV/TSV file. Does not write the file until a local user approves on the target device. For replacement provide the current SHA256.',{operation:{type:'string',enum:['create','replace']},path:relative,content:{type:'string'},expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['operation','path','content'],false);
     add('get_device_operation_status','Get the status of your own proposed operation; a pending request is not an executed operation.',{request_id:{type:'string'}},['request_id']);
     if(desktop){
-      add('request_device_desktop_action','Propose opening the dedicated shared folder, opening Calculator, or capturing the primary screen to a new PNG. The target user must locally approve. Capture may include private content and requires extended file permission to read. Launch request is not confirmation of a visible app.',{action:{type:'string',enum:['open_workspace','open_calculator','capture_primary_screen']},path:relative},['action'],false);
+      add('request_device_desktop_action','Propose opening the dedicated shared folder or Calculator (omit path), or capturing the primary screen to a new PNG (path required). The target user must locally approve. Capture may contain private content and requires extended file permission. Launch request is not confirmation of a visible app.',{action:{type:'string',enum:['open_workspace','open_calculator','capture_primary_screen']},path:{type:'string',description:'Only for capture_primary_screen: new relative .png filename. Omit for open_workspace or open_calculator.'}},['action'],false);
     }
     if(managed){
-      add('request_device_managed_task','Propose a fixed diagnostic subprocess, requiring target-device local approval. Writes a new report, never executes arbitrary commands.',{path:relative,task:{type:'string',enum:['performance_sample','system_inventory']}},['path','task'],false);
+      add('request_device_managed_task','Propose a fixed diagnostic subprocess requiring target-device local approval. A new .txt report path is optional: if omitted the server generates a unique filename. Never executes arbitrary commands.',{path:{type:'string',description:'Optional new relative .txt report filename; omit to generate one automatically'},task:{type:'string',enum:['performance_sample','system_inventory']}},['task'],false);
       add('get_device_managed_task_status','Read the state of your own fixed diagnostic task.',{request_id:{type:'string'}},['request_id']);
       add('cancel_device_managed_task','Cancel your own pending or queued diagnostic task, or request termination of its running managed subprocess.',{request_id:{type:'string'}},['request_id'],false);
       add('request_cross_device_text_copy','Propose copying a small UTF-8 TXT/MD/CSV/TSV file from the other device to this destination device. Source SHA256 must match. Destination local approval required; no overwrite.',{source_device_id:device,source:relative,path:relative,expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['source_device_id','source','path','expected_sha256'],false);
@@ -123,14 +123,46 @@ export async function createGateway({workspace, tokens, port=0, devices, workspa
             const actor=req.headers['x-dc-oauth-client'];
             if(typeof actor!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(actor)||!params.arguments)return response('Client identity or arguments missing',true);
             const {device_id,...args}=params.arguments;
-            if(params.name==='request_device_desktop_action'&&args.action==='capture_primary_screen'&&!extendedGrant)return response('Screenshot requires extended file permission',true);
+            const isManaged=params.name==='request_device_managed_task',isDesktop=params.name==='request_device_desktop_action';
+            const invalid=(code,message)=>{audit('proposal_rejected_'+code,actor);return response(JSON.stringify({error:code,message,retryable:false}),true);};
+            if(isManaged||isDesktop){
+              if(!['mac','windows'].includes(device_id))return invalid('invalid_device','device_id must be mac or windows.');
+              const allowed=isManaged?['task','path']:['action','path'];
+              if(Object.keys(args).some(k=>!allowed.includes(k)))return invalid('unexpected_arguments','Use only the documented device_id, '+(isManaged?'task and optional path.':'action and conditional path.'));
+              if(isManaged){
+                if(!['performance_sample','system_inventory'].includes(args.task))return invalid('invalid_task','task must be performance_sample or system_inventory.');
+                if(args.path===undefined||args.path===null||args.path==='')args.path='dc-'+args.task.replaceAll('_','-')+'-'+randomBytes(12).toString('hex')+'.txt';
+                try{if(!/\.txt$/.test(args.path)||!relativeParts(args.path).length)throw Error();}catch{return invalid('invalid_report_path','Use a new relative .txt filename, or omit path for automatic naming.');}
+              }else{
+                if(!['open_workspace','open_calculator','capture_primary_screen'].includes(args.action))return invalid('invalid_desktop_action','action must be open_workspace, open_calculator or capture_primary_screen.');
+                if(args.action==='capture_primary_screen'){
+                  if(!extendedGrant)return invalid('extended_permission_required','Screenshot requires extended file permission.');
+                  try{if(!/\.png$/.test(args.path)||!relativeParts(args.path).length)throw Error();}catch{return invalid('invalid_capture_path','A new relative .png filename is required for screenshot.');}
+                }else{
+                  if(args.path===undefined||args.path===null||args.path===''||args.action==='open_workspace'&&args.path==='.')delete args.path;
+                  else return invalid('unexpected_path','Omit path for this action. It only opens the configured workspace or Calculator.');
+                }
+              }
+            }
             if(params.name==='request_device_action'&&!['mkdir','copy','diagnostic_report'].includes(args.operation))return response('Operation not permitted',true);
             if(params.name==='request_device_binary_copy'){
               if(Object.hasOwn(args,'operation'))return response('Unexpected argument',true);
               args.operation='copy_binary';
             }
-            try{return response(JSON.stringify(await workspaceRouter(device_id,actor,operations[params.name],args)));}
-            catch{return response('Device workspace operation denied or unavailable',true);}
+            try{
+              const result=await workspaceRouter(device_id,actor,operations[params.name],args);
+              if(isManaged||isDesktop)audit('proposal_created_'+(isManaged?'managed':'desktop')+'_'+device_id,actor);
+              return response(JSON.stringify(result));
+            }catch(e){
+              if(isManaged||isDesktop){
+                // Only fixed, non-sensitive classifications; never log arguments, paths, or raw errors.
+                const map={'Approval queue busy':['approval_busy','Approval queue busy; try again shortly.'],'Too many pending requests':['approval_limit','Too many pending requests; review or cancel existing requests.'],'Approval history capacity reached':['history_limit','Approval history capacity reached.'],'Destination exists':['destination_exists','Choose a new filename or omit the report path.'],'Device offline or unknown':['device_offline','Target device is offline.'],'Device workspace operation denied or unavailable':['device_rejected','Target device rejected the proposal. Check local queue or service status.']};
+                const [code,message]=Object.hasOwn(map,e?.message)?map[e.message]:['proposal_unavailable','Could not create the proposal. Check target agent and shared directory; do not assume execution.'];
+                audit('proposal_rejected_'+code,actor);
+                return response(JSON.stringify({error:code,message,retryable:code==='approval_busy'||code==='device_offline'}),true);
+              }
+              return response('Device workspace operation denied or unavailable',true);
+            }
           }
           if(devices&&params.name==='list_connected_devices'&&Object.keys(params.arguments??{}).length===0)return response(JSON.stringify(devices.list()));
           if(devices&&params.name==='get_device_system_info'&&Object.keys(params.arguments??{}).length===1)return response(JSON.stringify(devices.get(params.arguments.device_id)));

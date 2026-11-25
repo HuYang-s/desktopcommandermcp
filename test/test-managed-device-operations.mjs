@@ -75,6 +75,18 @@ try{
    assert.equal((await win.inspect(p.requestId)).content,f.text);
    await win.decide(p.requestId,true);assert.equal((await win.read('copied.txt')).sha256,f.sha256);
    const invalid=await tool('request_cross_device_text_copy',{...args,path:'wrong.txt',expected_sha256:'0'.repeat(64)});assert(invalid.isError);
+   for(const device_id of ['mac','windows']){
+    for(const extra of [{},{path:null},{path:''}]){
+     const result=await tool('request_device_managed_task',{device_id,task:'performance_sample',...extra});
+     assert(!result.isError);
+     const auto=JSON.parse(result.content[0].text);assert.equal(auto.status,'pending_local_approval');assert(/^dc-performance-sample-[a-f0-9]{24}\.txt$/.test(auto.path));
+     assert.equal(JSON.parse((await tool('cancel_device_managed_task',{device_id,request_id:auto.requestId})).content[0].text).status,'cancelled');
+    }
+   }
+   for(const [extra,expected] of [[{path:'../escape.txt'},'invalid_report_path'],[{path:'report.json'},'invalid_report_path'],[{command:'echo'},'unexpected_arguments']]){
+    const bad=await tool('request_device_managed_task',{device_id:'windows',task:'performance_sample',...extra});
+    assert(bad.isError);assert.equal(JSON.parse(bad.content[0].text).error,expected);
+   }
    const task=JSON.parse((await tool('request_device_managed_task',{device_id:'mac',task:'system_inventory',path:'mac-inventory.txt'})).content[0].text);assert.equal(task.status,'pending_local_approval');
    assert.equal(JSON.parse((await tool('cancel_device_managed_task',{device_id:'mac',request_id:task.requestId})).content[0].text).status,'cancelled');
   }

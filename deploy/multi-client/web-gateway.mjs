@@ -159,7 +159,7 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
   const resource=new URL('/mcp',issuer), metadataUrl=new URL('/.well-known/oauth-protected-resource/mcp',issuer);
   const store=authorizationDirectory?openAuthorizationStore(authorizationDirectory,resource.href,JSON.stringify({policy:advanced?"device-operations-v2":workspaceRouter?"device-workspace-approved-write-v1":devices?"workspace+device-info-v1":"workspace-v1",workspace:await fs.realpath(workspace)})):undefined;
   const backendToken=nonce();
-  const backend=await createGateway({workspace,tokens:{web_gateway:backendToken},devices,workspaceRouter,advanced,extended,managed,desktop});
+  const backend=await createGateway({workspace,tokens:{web_gateway:backendToken},devices,workspaceRouter,advanced,extended,managed,desktop,audit});
   const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
   const auth=makeAuthorization({issuer,resource,consumePairing,audit,deviceInfo:!!devices,workspaceAccess:!!workspaceRouter,advanced,extended,managed,desktop,store});
   const options={provider:auth.provider,issuerUrl:issuer,resourceServerUrl:resource,scopesSupported:[scope],resourceName:workspaceRouter?'Desktop Commander approved device workspace':'Desktop Commander read-only workspace'};

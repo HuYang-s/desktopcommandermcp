@@ -49,6 +49,15 @@ try{
   const tool=(args)=>mcp('tools/call',{name:'request_device_desktop_action',arguments:{device_id:'mac',...args}});
   const open=await tool({action:'open_workspace'});assert.equal(!!open.isError,!desktop);
   if(desktop){const o=JSON.parse(open.content[0].text);assert.equal(o.status,'pending_local_approval');await service.decide(o.requestId,false);}
+  if(desktop){
+   for(const path of [null,'','.']){
+    const response=await tool({action:'open_workspace',path});assert(!response.isError);
+    const proposal=JSON.parse(response.content[0].text);assert.equal(proposal.status,'pending_local_approval');await service.decide(proposal.requestId,false);
+   }
+   const invalid=await tool({action:'open_workspace',path:'/Applications'});assert(invalid.isError);assert.equal(JSON.parse(invalid.content[0].text).error,'unexpected_path');
+   const unknown=await tool({action:'open_workspace',command:'anything'});assert(unknown.isError);assert.equal(JSON.parse(unknown.content[0].text).error,'unexpected_arguments');
+   if(extended){const bad=await tool({action:'capture_primary_screen'});assert(bad.isError);assert.equal(JSON.parse(bad.content[0].text).error,'invalid_capture_path');}
+  }
   const screen=await tool({action:'capture_primary_screen',path:'new-screen.png'});assert.equal(!!screen.isError,!(desktop&&extended));
   if(desktop&&extended)await service.decide(JSON.parse(screen.content[0].text).requestId,false);
   assert.equal(calls.length,2);

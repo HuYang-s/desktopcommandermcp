@@ -106,6 +106,12 @@ The file is writable only by the local owner, not through MCP. The local control
 
 New access tokens last up to 60 minutes (never beyond the refresh grant expiry), with the existing fixed seven-day refresh grant and stable refresh token. Already-issued tokens retain their original expiration. A missing Authorization header receives the discovery challenge; an invalid/expired bearer receives an explicit invalid_token challenge. Sanitized audit events distinguish refresh success/rejection and missing/rejected access credentials, without logging tokens; anonymous failure events are rate limited. Reconnecting a new OAuth client does not automatically inherit an older client's local preauthorization policy. A Gemini-side TOOL_AUTHORIZATION_STATUS_NOT_SET may require reconnecting the existing connector in Gemini; server changes cannot create a credential in the browser or provider account.
 
+## Hardware telemetry and app pagination
+
+On macOS, the fixed read-only IOAccelerator PerformanceStatistics query may expose device, renderer and tiler utilization plus driver-reported unified memory usage. These are driver statistics, not dedicated VRAM, temperature or power measurements; unavailable fields remain null, and unsupported systems may return an empty GPU list. Windows PowerShell diagnostic subprocesses explicitly emit UTF-8.
+
+list_device_installed_apps retains its existing limit (1–100) and adds optional offset (0–500). Use nextOffset until null. observedTotal counts the deduplicated observed registry/application snapshot; sourceMayBeCapped signals the Windows 500-entry collection cap. Each page is freshly collected, not a frozen snapshot, so installation changes can shift page boundaries.
+
 ## Regression tests
 
 From the project root:

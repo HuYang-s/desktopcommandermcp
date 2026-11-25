@@ -14,7 +14,7 @@ async function fixed(file,args,timeout=4500){
  const {stdout}=await exec(file,args,{timeout,maxBuffer:512*1024,windowsHide:true,encoding:'utf8'});
  return stdout;
 }
-async function powershell(script){return fixed(psExe(),['-NoLogo','-NoProfile','-NonInteractive','-Command',script]);}
+async function powershell(script){return fixed(psExe(),['-NoLogo','-NoProfile','-NonInteractive','-Command',"[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[Console]::OutputEncoding; "+script]);}
 function cpuTicks(){return os.cpus().reduce((a,c)=>{for(const [k,v] of Object.entries(c.times)){a.total+=v;if(k==='idle')a.idle+=v;}return a;},{total:0,idle:0});}
 async function cpuPercent(){const a=cpuTicks();await wait(350);const b=cpuTicks();return b.total>a.total?Math.round(1000*(1-(b.idle-a.idle)/(b.total-a.total)))/10:null;}
 async function memMac(){
@@ -33,8 +33,25 @@ async function gpuWindows(){
  }
  return [];
 }
+export function parseMacGpuStatistics(stdout){
+ const rows=[];
+ for(const line of stdout.split('\n')){
+  if(!line.includes('"PerformanceStatistics" = {'))continue;
+  const read=key=>{const m=line.match(new RegExp('"'+key+'"\\s*=\\s*(\\d+)'));return m?num(m[1]):null;};
+  const validPercent=v=>v!==null&&v<=100?v:null;
+  const utilizationPercent=validPercent(read('Device Utilization %'));
+  const rendererPercent=validPercent(read('Renderer Utilization %'));
+  const tilerPercent=validPercent(read('Tiler Utilization %'));
+  const memoryUsedBytes=read('In use system memory');
+  if([utilizationPercent,rendererPercent,tilerPercent,memoryUsedBytes].every(x=>x===null))continue;
+  rows.push({name:'Apple GPU',utilizationPercent,rendererPercent,tilerPercent,memoryUsedBytes,memoryTotalMiB:null,temperatureC:null,powerW:null,source:'IOAccelerator PerformanceStatistics',memoryScope:'driver-reported unified memory; not dedicated VRAM'});
+  if(rows.length===8)break;
+ }
+ return rows;
+}
+async function gpuMac(){try{return parseMacGpuStatistics(await fixed('/usr/sbin/ioreg',['-r','-c','IOAccelerator','-d','1','-l']));}catch{return [];}}
 export async function collectMetrics(workspace){
- const tasks=[cpuPercent(),fs.statfs(workspace),process.platform==='darwin'?memMac():Promise.resolve(null),process.platform==='win32'?gpuWindows():Promise.resolve([])];
+ const tasks=[cpuPercent(),fs.statfs(workspace),process.platform==='darwin'?memMac():Promise.resolve(null),process.platform==='win32'?gpuWindows():process.platform==='darwin'?gpuMac():Promise.resolve([])];
  const [cpu,disk,mac,gpu]=await Promise.allSettled(tasks);
  return {sampledAt:new Date().toISOString(),platform:process.platform,cpuUtilizationPercent:cpu.status==='fulfilled'?cpu.value:null,uptimeSeconds:Math.floor(os.uptime()),memory:{totalBytes:os.totalmem(),osReportedFreeBytes:os.freemem(),macOS:mac.status==='fulfilled'?mac.value:null},disk:disk.status==='fulfilled'?{totalBytes:disk.value.blocks*disk.value.bsize,availableBytes:disk.value.bavail*disk.value.bsize,scope:'shared workspace volume'}:null,gpus:gpu.status==='fulfilled'?gpu.value:[],notes:['CPU is sampled over approximately 350 ms.','OS-reported free memory is not equivalent to memory pressure.','GPU telemetry is optional; empty means unavailable, not zero usage.']};
 }
@@ -50,7 +67,8 @@ export async function listProcesses(limit=20){
  }else throw Error('Unsupported OS');
  return {sampledAt:new Date().toISOString(),sort:'resident memory descending',processes:rows.filter(x=>x.pid>0).sort((a,b)=>b.residentBytes-a.residentBytes).slice(0,limit),note:'Process names only; no command lines, arguments, environment variables or account names.'};
 }
-export async function listInstalledApps(limit=50){
+export async function listInstalledApps(limit=50,offset=0){
+ if(!Number.isInteger(offset)||offset<0||offset>500)throw Error('offset must be 0-500');
  if(!Number.isInteger(limit)||limit<1||limit>100)throw Error('limit must be 1-100');
  let rows=[];
  if(process.platform==='darwin'){
@@ -62,5 +80,6 @@ export async function listInstalledApps(limit=50){
   const parsed=JSON.parse(out||'[]');rows=(Array.isArray(parsed)?parsed:[parsed]).map(x=>({name:text(x.DisplayName),version:text(x.DisplayVersion,80)}));
  }else throw Error('Unsupported OS');
  const unique=[...new Map(rows.filter(x=>x.name).map(x=>[x.name.toLowerCase()+'|'+(x.version??''),x])).values()].sort((a,b)=>a.name.localeCompare(b.name));
- return {apps:unique.slice(0,limit),truncated:unique.length>limit,note:'Registered applications only, not a complete software inventory; no installation paths or product keys.'};
+ const end=Math.min(offset+limit,unique.length);
+ return {apps:unique.slice(offset,end),offset,limit,observedTotal:unique.length,nextOffset:end<unique.length?end:null,truncated:end<unique.length,sourceMayBeCapped:process.platform==='win32'&&rows.length>=500,note:'Registered applications only, not a complete software inventory; no installation paths or product keys. Pages are fresh sorted snapshots; installations may change between calls.'};
 }

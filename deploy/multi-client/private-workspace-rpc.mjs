@@ -30,7 +30,7 @@ export async function dispatchWorkspace(service,actor,operation,args){
   case 'status':if(exact(args,['request_id']))return service.status(actor,args.request_id);break;
   case 'metrics':if(exact(args,[]))return service.metrics();break;
   case 'processes':if(exact(args,['limit']))return service.processes(args.limit);break;
-  case 'apps':if(exact(args,['limit']))return service.apps(args.limit);break;
+  case 'apps':if(exact(args,['limit'],['offset']))return service.apps(args.limit,args.offset);break;
   case 'binary_info':if(exact(args,['path']))return service.binaryInfo(args.path);break;
   case 'binary_chunk':if(exact(args,['path','offset','expected_sha256']))return service.binaryChunk(args.path,args.offset,args.expected_sha256);break;
   case 'cancel':if(exact(args,['request_id']))return service.cancel(actor,args.request_id);break;

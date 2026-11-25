@@ -218,7 +218,7 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
   },
   metrics:()=>collectMetrics(root),
   processes:limit=>listProcesses(limit),
-  apps:limit=>listInstalledApps(limit),
+  apps:(limit,offset)=>listInstalledApps(limit,offset),
   async requestAction(actor,args){
    if(creating)throw Error('Approval queue busy');creating=true;
    try{

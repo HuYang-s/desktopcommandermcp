@@ -70,7 +70,7 @@ export async function createGateway({workspace, tokens, port=0, devices, workspa
     if(advanced){
       add('get_device_live_metrics','Sample CPU, memory, disk and available GPU telemetry. Unsupported readings are null or empty, not zero.',{},[]);
       add('list_device_processes','List top processes by resident memory; names and IDs only, no arguments or environment.',{limit:{type:'integer',minimum:1,maximum:50}},['limit']);
-      add('list_device_installed_apps','List registered applications and available versions; no installation paths or product keys.',{limit:{type:'integer',minimum:1,maximum:100}},['limit']);
+      add('list_device_installed_apps','List registered applications and available versions. Use nextOffset to paginate; no installation paths or product keys.',{limit:{type:'integer',minimum:1,maximum:100},offset:{type:'integer',minimum:0,maximum:500}},['limit']);
       add('request_device_action','Propose a directory creation, non-overwriting text copy, or fixed diagnostic report. Requires target-device local preauthorization or approval. No shell, delete, install, or arbitrary executable.',{operation:{type:'string',enum:['mkdir','copy','diagnostic_report']},path:relative,source:relative,expected_sha256:{type:'string'},task:{type:'string',enum:['metrics','processes','apps']}},['operation','path'],false);
     }
   }

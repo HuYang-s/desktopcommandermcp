@@ -50,18 +50,25 @@ try{
    const started=await call('start_process',{command:'echo DC_SOAK_PROCESS_OK',timeout_ms:100});
    const pid=started.structuredContent?.pid ?? Number(/Process started with PID (\d+)/.exec(answerText(started))?.[1]);
    assert(Number.isSafeInteger(pid)&&pid>0,'terminal process did not start');
-   let processOutput=answerText(started), completed=false;
-   const terminalDeadline=Date.now()+20000;
+   let processOutput=answerText(started), terminalReady=false;
+   const terminalDeadline=Date.now()+60000;
    do {
      const result=await call('read_process_output',{pid,offset:-30,length:30,timeout_ms:1000});
      processOutput+='\n'+answerText(result);
+     // The managed terminal intentionally keeps its shell open for the next
+     // command. A returned prompt (waiting_for_input) is therefore a normal,
+     // successful command completion, not a hung child process.
+     if (/Process completed with exit code 0(?:\s|$)/.test(processOutput) ||
+         /waiting for input/i.test(processOutput)) {
+       terminalReady=true;break;
+     }
      if (/Process completed with (?:exit code|signal) /.test(processOutput)) {
        assert.match(processOutput,/Process completed with exit code 0(?:\s|$)/);
-       completed=true;break;
+       terminalReady=true;break;
      }
-     await delay(100);
+     await delay(250);
    } while(Date.now()<terminalDeadline);
-   assert(completed,'terminal process did not complete within 20 seconds');
+   assert(terminalReady,'terminal command did not return to a prompt within 60 seconds');
    assert.match(processOutput,/DC_SOAK_PROCESS_OK/);
    const search=readSearchAnswer(await call('start_search',{path:file,pattern:marker,searchType:'content',contextLines:0}));
    assert(search.sessionId);

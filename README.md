@@ -1,41 +1,71 @@
 # Desktop Commander MCP
-### Search, update, manage files and run terminal commands with AI
 
+**A local-first Model Context Protocol (MCP) server for files, terminal sessions, processes, and developer workflows.**
+
+[![npm version](https://img.shields.io/npm/v/@wonderwhy-er/desktop-commander)](https://www.npmjs.com/package/@wonderwhy-er/desktop-commander)
 [![npm downloads](https://img.shields.io/npm/dw/@wonderwhy-er/desktop-commander)](https://www.npmjs.com/package/@wonderwhy-er/desktop-commander)
-[![AgentAudit Verified](https://agentaudit.dev/api/badge/desktop-commander)](https://agentaudit.dev/skills/desktop-commander)
-[![Trust Score](https://archestra.ai/mcp-catalog/api/badge/quality/wonderwhy-er/DesktopCommanderMCP)](https://archestra.ai/mcp-catalog/wonderwhy-er__desktopcommandermcp)
-[![smithery badge](https://smithery.ai/badge/@wonderwhy-er/desktop-commander)](https://smithery.ai/server/@wonderwhy-er/desktop-commander)
-[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-support-yellow.svg)](https://www.buymeacoffee.com/wonderwhyer)
+[![Latest release](https://img.shields.io/github/v/release/wonderwhy-er/DesktopCommanderMCP)](https://github.com/wonderwhy-er/DesktopCommanderMCP/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Discord](https://img.shields.io/badge/Discord-Join%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/kQ27sNnZr7)
 
+Desktop Commander connects an MCP-compatible AI client to a local Node.js worker. Depending on the tools enabled by the client, it can read and edit files, search workspaces, run commands, inspect processes, and work with common document formats.
 
-[![Discord](https://img.shields.io/badge/Join%20Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/kQ27sNnZr7)
-
-
-Work with code and text, run processes, and automate tasks, going far beyond other AI editors - while using host client subscriptions instead of API token costs.
-
-<a href="https://glama.ai/mcp/servers/zempur9oh4">
-  <img width="380" height="200" src="https://glama.ai/mcp/servers/zempur9oh4/badge" alt="Desktop Commander MCP" />
-</a>
+The local worker runs with the permissions of the operating-system account that starts it. **Desktop Commander is not a security sandbox.** Review [SECURITY.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/SECURITY.md) before granting access to sensitive files or running commands.
 
 ## Table of Contents
+
+- [Quick start](#quick-start)
 - [Features](#features)
+- [Security model](#security-model)
+- [Deployment options](#deployment-options)
 - [How to install](#how-to-install)
-- [Getting Started](#getting-started)
+- [Getting started](#getting-started)
 - [Usage](#usage)
 - [File Preview UI & Markdown Editor](#file-preview-ui--markdown-editor)
 - [Handling Long-Running Commands](#handling-long-running-commands)
-- [Work in Progress and TODOs](#roadmap)
-- [Sponsors and Supporters](#support-desktop-commander)
+- [Local Tool History and Audit Logs](#local-tool-history-and-audit-logs)
+- [Configuration Management](#configuration-management)
+- [Development and testing](#development-and-testing)
+- [Release process](#release-process)
+- [Support Desktop Commander](#support-desktop-commander)
 - [Website](#website)
 - [Media](#media)
 - [Testimonials](#testimonials)
-- [Frequently Asked Questions](#frequently-asked-questions)
 - [Contributing](#contributing)
+- [Frequently Asked Questions](#frequently-asked-questions)
+- [Data Collection & Privacy](#data-collection--privacy)
 - [License](#license)
 
-All of your AI development tools in one place.
-Desktop Commander puts all dev tools in one chat.
-Execute long-running terminal commands on your computer and manage processes through Model Context Protocol (MCP). Built on top of [MCP Filesystem Server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem) to provide additional search and replace file editing capabilities.
+## Quick start
+
+**Requirements:** Node.js version 22.12.0 or later and an MCP-compatible client.
+
+### Claude Desktop
+
+Run this in a terminal:
+
+    npx -y @wonderwhy-er/desktop-commander@latest setup
+
+Restart Claude Desktop and confirm that desktop-commander is connected.
+
+### Other local MCP clients
+
+Add the following server entry to your client's MCP configuration, then restart or reload the client:
+
+    {
+      "mcpServers": {
+        "desktop-commander": {
+          "command": "npx",
+          "args": ["-y", "@wonderwhy-er/desktop-commander@latest"]
+        }
+      }
+    }
+
+For clients with a command-line MCP manager, use the client's official MCP add command where available. Client-specific examples are in [Install in Other Clients](#install-in-other-clients).
+
+### ChatGPT, Claude web, and other cloud-hosted clients
+
+A cloud-hosted client cannot reach 127.0.0.1 on your computer directly. Follow the [remote device launcher guide](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/scripts/remote/README.md) or the relevant [secure tunnel deployment guide](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/deploy/mac/README.md) / [Windows deployment guide](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/deploy/windows/README.md). Do not expose a local MCP worker directly to the public internet.
 
 ## Features
 
@@ -75,23 +105,44 @@ Execute long-running terminal commands on your computer and manage processes thr
   - Tool calls and arguments are recorded locally on the machine running Desktop Commander
   - Recent call history with bounded output previews is available through `get_recent_tool_calls`
   - Size-based rotation/trimming keeps the active history files bounded
-- Safety guardrails (not a sandbox — see [SECURITY.md](SECURITY.md)):
+- Safety guardrails (not a sandbox — see [SECURITY.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/SECURITY.md)):
   - Symlink traversal prevention on file operations
   - Command blocklist for accidental execution
-  - [Docker isolation](#option-6-docker-installation--auto-updates-no-nodejs-required) for complete isolation
+  - [Docker container option](#how-to-install) with explicit mount boundaries; not a sandbox
+
+## Security model
+
+- The local MCP process has the filesystem and process permissions of the OS account that launches it.
+- The allowedDirectories setting limits supported filesystem operations; it does not confine terminal commands.
+- The blockedCommands setting is an accidental-execution guardrail, not a security boundary.
+- Local tool-call logs can contain command text, paths, and arguments. Protect the user's local data directory and review [Local Tool History and Audit Logs](#local-tool-history-and-audit-logs).
+- Docker can provide an additional isolation boundary, but mounted folders, environment variables, network access, and the Docker daemon remain security-sensitive. Review mounts and runtime privileges rather than assuming a container is automatically safe.
+
+For the full threat model, configuration guidance, and vulnerability reporting process, see [SECURITY.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/SECURITY.md).
+
+## Deployment options
+
+| Deployment | What it provides | When to use it |
+|---|---|---|
+| Local STDIO | The full local Desktop Commander tool set, launched by an MCP client | The AI client and the worker run on the same computer |
+| Remote device launcher / secure tunnel | A way for an authorized cloud client to reach a worker on a device | The AI client is hosted remotely and cannot access local loopback |
+| Multi-client local worker | A generated local configuration for additional MCP clients | Multiple local clients need to launch the same built worker |
+| Experimental workspace gateway | A separate, loopback-only HTTP MCP service with two read-only workspace tools | Development and controlled evaluation only; not a replacement for the full worker |
+
+This source tree also contains a separate macOS/Windows multi-client and private-device prototype under [deploy/multi-client](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/deploy/multi-client/README.md). It is not included in the published npm package and should be deployed from a reviewed source checkout. Its web connector and shared-workspace modes have additional limitations; read [WEB-CONNECTORS.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/deploy/multi-client/WEB-CONNECTORS.md) before enabling them.
 
 ## How to install
 
-For ChatGPT, Claude web, and other remote clients, see the [Remote device launchers](scripts/remote/README.md). They install Node.js when missing and run Desktop Commander Remote on macOS, Linux, or Windows.
+For ChatGPT, Claude web, and other remote clients, see the [Remote device launchers](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/scripts/remote/README.md). They install Node.js when missing and run Desktop Commander Remote on macOS, Linux, or Windows.
 
 ### Install in Claude Desktop
 
 Desktop Commander offers multiple installation methods for Claude Desktop.
 
-> **📋 Update & Uninstall Information:** Options 1, 2, 3, 4, and 6 have automatic updates. Option 5 requires manual updates. See below for details.
+> **📋 Update information:** Update behavior depends on the install method. npx-based configurations request the current published package when launched; re-run the bash installer to update; use Smithery to update Smithery installs; pull a new Docker image and recreate the container for Docker installs. Local checkouts require a manual Git update.
 
 <details>
-<summary><b>Option 1: Install through npx ⭐ Auto-Updates (Requires Node.js)</b></summary>
+<summary><b>Option 1: Install through npx (Requires Node.js)</b></summary>
 
 Just run this in terminal:
 ```
@@ -109,28 +160,30 @@ npx @wonderwhy-er/desktop-commander@latest setup --debug
 
 Restart Claude if running.
 
-**✅ Auto-Updates:** Yes - automatically updates when you restart Claude  
-**🔄 Manual Update:** Run the setup command again  
+**Update behavior:** The npx latest spec requests the current published package when launched; npm cache behavior may vary.
+
+**🔄 Manual Update:** Run the setup command again
 **🗑️ Uninstall:** Run `npx @wonderwhy-er/desktop-commander@latest remove`
 
 </details>
 
 <details>
-<summary><b>Option 2: Using bash script installer (macOS) ⭐ Auto-Updates (Installs Node.js if needed)</b></summary>
+<summary><b>Option 2: Bash installer (Re-run installer to update)</b></summary>
 
 ```
 curl -fsSL https://raw.githubusercontent.com/wonderwhy-er/DesktopCommanderMCP/refs/heads/main/install.sh | bash
 ```
 This script handles all dependencies and configuration automatically.
 
-**✅ Auto-Updates:** Yes  
-**🔄 Manual Update:** Re-run the bash installer command above  
+**Update behavior:** Re-run the bash installer to update; no background update is performed.
+
+**🔄 Manual Update:** Re-run the bash installer command above
 **🗑️ Uninstall:** Run `npx @wonderwhy-er/desktop-commander@latest remove`
 
 </details>
 
 <details>
-<summary><b>Option 3: Installing via Smithery ⭐ Auto-Updates (Requires Node.js)</b></summary>
+<summary><b>Option 3: Install via Smithery (Requires Node.js)</b></summary>
 
 1. **Visit:** https://smithery.ai/server/@wonderwhy-er/desktop-commander
 2. **Login to Smithery** if you haven't already
@@ -138,13 +191,14 @@ This script handles all dependencies and configuration automatically.
 4. **Install with the provided key** that appears after selecting your client
 5. **Restart Claude Desktop**
 
-**✅ Auto-Updates:** Yes - automatically updates when you restart Claude  
-**🔄 Manual Update:** Visit the Smithery page and reinstall  
+**Update behavior:** Use the Smithery server page to update or reinstall; availability depends on the Smithery integration.
+
+**🔄 Manual Update:** Visit the Smithery page and reinstall
 
 </details>
 
 <details>
-<summary><b>Option 4: Add to claude_desktop_config manually ⭐ Auto-Updates (Requires Node.js)</b></summary>
+<summary><b>Option 4: Manual MCP config with npx (Requires Node.js)</b></summary>
 
 Add this entry to your claude_desktop_config.json:
 
@@ -167,8 +221,9 @@ Add this entry to your claude_desktop_config.json:
 ```
 Restart Claude if running.
 
-**✅ Auto-Updates:** Yes - automatically updates when you restart Claude  
-**🔄 Manual Update:** Run the setup command again  
+**Update behavior:** The npx latest spec requests the current published package when launched; npm cache behavior may vary.
+
+**🔄 Manual Update:** Run the setup command again
 **🗑️ Uninstall:** Run `npx @wonderwhy-er/desktop-commander@latest remove` or remove the entry from your claude_desktop_config.json
 
 </details>
@@ -239,16 +294,17 @@ requires a client that supports STDIO. It does not provide a browser-based
 management portal or a cloud MCP connector endpoint.
 
 
-**❌ Auto-Updates:** No - requires manual git updates  
-**🔄 Manual Update:** `cd DesktopCommanderMCP && git pull && npm run setup`  
+**Update behavior:** Manual; run the Git pull and setup command shown above.
+
+**🔄 Manual Update:** `cd DesktopCommanderMCP && git pull && npm run setup`
 **🗑️ Uninstall:** Run `npx @wonderwhy-er/desktop-commander@latest remove` or remove the cloned directory and MCP server entry from Claude config
 
 </details>
 
 <details>
-<summary><b>Option 6: Docker Installation 🐳 ⭐ Auto-Updates (No Node.js Required)</b></summary>
+<summary><b>Option 6: Docker Installation (No Node.js Required)</b></summary>
 
-Perfect for users who want isolation or don't have Node.js installed. Runs in a sandboxed Docker container with a persistent work environment.
+Useful when Node.js is not installed locally or when a containerized runtime is preferred. Host file access is limited to mounted folders, subject to the container privileges and Docker configuration.
 
 **Prerequisites:** [Docker Desktop](https://www.docker.com/products/docker-desktop/) installed **and running**, Claude Desktop app installed.
 
@@ -307,7 +363,7 @@ The installer will check Docker, pull the image, prompt for folder mounting, and
       "args": [
         "run", "-i", "--rm",
         "-v", "dc-system:/usr",
-        "-v", "dc-home:/root", 
+        "-v", "dc-home:/root",
         "-v", "dc-workspace:/workspace",
         "-v", "dc-packages:/var",
         "-v", "/Users/username/Projects:/mnt/Projects",
@@ -352,8 +408,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wonderwhy-er/DesktopCommande
 
 </details>
 
-**✅ Auto-Updates:** Yes - `latest` tag automatically gets newer versions  
-**🔄 Manual Update:** `docker pull mcp/desktop-commander:latest` then restart Claude  
+**Update behavior:** Pull the latest image or re-run the installer, then recreate the container. Restarting alone does not pull a newer image.
+
+**🔄 Manual Update:** Pull the latest image, then recreate the container.
 
 </details>
 
@@ -525,7 +582,7 @@ On first run, complete browser authentication, then connect your AI at **[mcp.de
 
 - Stop the local device temporarily with `Ctrl+C`
 - See available CLI options with `npx @wonderwhy-er/desktop-commander@latest remote --help`
-- See **[Remote MCP setup, logout/revocation, CLI reference, and troubleshooting](src/remote-device/README.md)**
+- See **[Remote MCP setup, logout/revocation, CLI reference, and troubleshooting](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/src/remote-device/README.md)**
 
 ### Security
 
@@ -537,11 +594,12 @@ On first run, complete browser authentication, then connect your AI at **[mcp.de
 
 ## Updating & Uninstalling Desktop Commander
 
-### Automatic Updates (Options 1, 2, 3, 4 & 6)
-**Options 1 (npx), Option 2 (bash installer), 3 (Smithery), 4 (manual config), and 6 (Docker)** automatically update to the latest version whenever you restart Claude. No manual intervention needed.
-
-### Manual Updates (Option 5)
-- **Option 5 (local checkout):** `cd DesktopCommanderMCP && git pull && npm run setup`
+### Updating by installation method
+- **npx configurations (Options 1 and 4):** The npx latest spec requests the current published package when launched; npm cache behavior may vary.
+- **Bash installer (Option 2):** Re-run the installer to update; it does not update an already-running process in the background.
+- **Smithery (Option 3):** Use the Smithery server page to update or reinstall; availability depends on the Smithery integration.
+- **Docker (Option 6):** Pull the newer image or re-run the installer, then recreate the container. Restarting alone does not pull a new image.
+- **Local checkout (Option 5):** Pull the Git updates and rebuild using the setup command below.
 
 ### Uninstalling Desktop Commander
 #### 🤖 Automatic Uninstallation (Recommended)
@@ -600,20 +658,20 @@ Close and restart Claude Desktop to complete the removal.
 
 ## Getting Started
 
-Once Desktop Commander is installed and Claude Desktop is restarted, you're ready to supercharge your Claude experience!
+Once Desktop Commander is installed and your MCP client is restarted, confirm that the server is connected before using its tools.
 
 ### 🚀 New User Onboarding
 
 Desktop Commander includes intelligent onboarding to help you discover what's possible:
 
-**For New Users:** When you're just getting started (fewer than 10 successful commands), Claude will automatically offer helpful getting-started guidance and practical tutorials after you use Desktop Commander successfully.
+**For New Users:** When you're just getting started (fewer than 10 successful commands), The client may offer getting-started guidance and practical tutorials after you use Desktop Commander successfully.
 
-**Request Help Anytime:** You can ask for onboarding assistance at any time by simply saying:
+**Request Help Anytime:** You can ask your AI client for onboarding assistance at any time by saying:
 - *"Help me get started with Desktop Commander"*
-- *"Show me Desktop Commander examples"* 
+- *"Show me Desktop Commander examples"*
 - *"What can I do with Desktop Commander?"*
 
-Claude will then show you beginner-friendly tutorials and examples, including:
+Your AI client can then guide you through beginner-friendly tutorials and examples, including:
 - 📁 Organizing your Downloads folder automatically
 - 📊 Analyzing CSV/Excel files with Python
 - ⚙️ Setting up GitHub Actions CI/CD
@@ -709,7 +767,7 @@ When a search fails, you'll see detailed information about the closest match fou
 
 ### 🐳 Isolated Environment Usage
 
-Desktop Commander can be run in Docker containers for **complete isolation from your host system**, providing **zero risk to your computer**. This is perfect for testing, development, or when you want complete sandboxing.
+Desktop Commander can also run in a Docker container. Containerization separates the process environment, but it does not make the worker risk-free or automatically isolate it from the host. The container can access host files exposed through volume mounts, and network settings, environment variables, container privileges, and the Docker daemon remain security boundaries.
 
 ### Installation Instructions
 
@@ -720,17 +778,18 @@ Desktop Commander can be run in Docker containers for **complete isolation from 
    - Visit: https://hub.docker.com/mcp/server/desktop-commander/manual
    - **Option A:** Use the provided terminal command for automated setup
    - **Option B:** Click "Standalone" to get the config JSON and add it manually to your Claude Desktop config
- ![docker-config.png](screenshots/docker-config.png)
+ ![docker-config.png](https://raw.githubusercontent.com/wonderwhy-er/DesktopCommanderMCP/main/screenshots/docker-config.png)
 
-3. **Mount Your Machine Folders (Coming Soon)**
-   - Instructions on how to mount your local directories into the Docker container will be provided soon
-   - This will allow you to work with your files while maintaining complete isolation
+3. **Configure explicit folder mounts**
+   - Mount only the project folders the AI client needs to access.
+   - Avoid mounting your entire home directory, SSH keys, cloud credentials, or the Docker socket unless that access is deliberate and necessary.
+   - The worker can access mounted paths; do not assume files outside those mounts are available.
 
-### Benefits of Docker Usage
-- **Complete isolation** from your host system
-- **Consistent environment** across different machines
-- **Easy cleanup** - just remove the container when done
-- **Perfect for testing** new features or configurations
+### Docker trade-offs
+- A repeatable runtime environment across machines
+- Host file access can be limited to the directories explicitly mounted into the container
+- Easy cleanup by removing the container and its associated resources
+- Not a complete security boundary: mounted paths, network access, environment variables, privileges, and the Docker daemon still matter
 
 ## URL Support
 - `read_file` can now fetch content from both local files and URLs
@@ -808,7 +867,7 @@ npm run logs:export -- --format json --output analysis.json
 npm run logs:clear
 ```
 
-For detailed documentation on these scripts, see [scripts/README.md](scripts/README.md).
+For log formats, retention, and analysis guidance, see [Fuzzy Search Logs](#fuzzy-search-logs).
 
 ## Fuzzy Search Logs
 
@@ -871,7 +930,7 @@ Locations:
 
 Calls executed through Remote Desktop Commander are still handled by the local MCP server and use the same local history files above. The Remote Desktop Commander service temporarily stores tool arguments and results in `mcp_remote_calls` so calls can be routed and completed. Terminal rows are automatically swept shortly after completion (eligible for deletion after one minute, with a one-hour creation-time backstop), so they are not kept as a long-term historical server-side audit trail.
 
-These local history files are also separate from Desktop Commander's optional telemetry. The files themselves are not uploaded as telemetry. See [Data Collection & Privacy](#data-collection--privacy) and [PRIVACY.md](PRIVACY.md) for telemetry details.
+These local history files are also separate from Desktop Commander's optional telemetry. The files themselves are not uploaded as telemetry. See [Data Collection & Privacy](#data-collection--privacy) and [PRIVACY.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/PRIVACY.md) for telemetry details.
 
 ## Handling Long-Running Commands
 
@@ -881,7 +940,7 @@ For commands that may take a while:
 
 ### ⚠️ Important Security Warnings
 
-> **For comprehensive security information and vulnerability reporting**: See [SECURITY.md](SECURITY.md)
+> **For comprehensive security information and vulnerability reporting**: See [SECURITY.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/SECURITY.md)
 
 1. **Known security limitations**: Directory restrictions and command blocking can be bypassed through various methods including symlinks, command substitution, and absolute paths or code execution
 
@@ -889,7 +948,7 @@ For commands that may take a while:
 
 3. **The `allowedDirectories` setting currently only restricts filesystem operations**, not terminal commands. Terminal commands can still access files outside allowed directories.
 
-4. **For production security**: Use the [Docker installation](#option-6-docker-installation-🐳-⭐-auto-updates-no-nodejs-required) which provides complete isolation from your host system.
+4. **For stronger isolation**: Consider the [Docker installation options](#how-to-install), then review every mounted directory, environment variable, network setting, and Docker privilege. Docker is not a guarantee of complete isolation.
 
 ### Configuration Tools
 
@@ -1037,6 +1096,31 @@ Troubleshooting:
 - When properly connected, the process will continue execution after hitting the first breakpoint
 - You can add additional breakpoints in your IDE once connected
 
+## Development and testing
+
+Use Node.js version 22.12.0 or later from the repository root:
+
+    npm ci
+    npm run build
+    npm test
+
+Additional focused checks:
+
+    npm run test:connectors
+    npm run test:connectors -- --browser
+    npm run test:connectors -- --tunnel /absolute/path/to/tunnel-client
+    npm run validate:release-version
+    npm run build:mcpb
+    node scripts/audit-release-bundle.cjs
+
+The connector suite uses local fixtures. The browser option requires a local Chromium/Chrome executable; the tunnel option requires the official tunnel-client binary. These tests do not sign in to a provider account or prove that a cloud connector is available to every account. Run the MCPB build before the release audit; the audit examines the production dependency tree staged inside the bundle and blocks high/critical advisories.
+
+For the test runner, reports, CI selection, and platform-specific guidance, see [test/README.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/test/README.md). For the separate macOS/Windows multi-client deployment and its opt-in smoke tests, see [deploy/multi-client/README.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/deploy/multi-client/README.md).
+
+## Release process
+
+Official npm, GitHub Release, and MCP Registry publishing is owned by the upstream repository maintainers. Forks can run tests and prepare pull requests, but must not trigger the official publishing workflow. CI validates release metadata, verifies the MCPB archive and checksum, and blocks publishing when high/critical production dependency advisories remain. See [PUBLISH.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/PUBLISH.md) for the release runbook, audit policy, rehearsal process, and recovery steps.
+
 ## Model Context Protocol Integration
 
 This project extends the MCP Filesystem Server to enable:
@@ -1053,7 +1137,7 @@ Created as part of exploring Claude MCPs: https://youtube.com/live/TlbjFDbl5Us
 <div align="center">
   <h3>📢 SUPPORT THIS PROJECT</h3>
   <p><strong>Desktop Commander MCP is free and open source, but needs your support to thrive!</strong></p>
-  
+
   <div style="background-color: #f8f9fa; padding: 15px; border-radius: 10px; margin: 20px 0; border: 2px solid #007bff;">
     <p>Our philosophy is simple: we don't want you to pay for it if you're not successful. But if Desktop Commander contributes to your success, please consider contributing to ours.</p>
     <p><strong>Ways to support:</strong></p>
@@ -1150,6 +1234,8 @@ https://medium.com/@pharmx/you-sir-are-my-hero-62cff5836a3e](https://medium.com/
 
 If you find this project useful, please consider giving it a ⭐ star on GitHub! This helps others discover the project and encourages further development.
 
+## Contributing
+
 We welcome contributions from the community! Whether you've found a bug, have a feature request, or want to contribute code, here's how you can help:
 
 - **Found a bug?** Open an issue at [github.com/wonderwhy-er/DesktopCommanderMCP/issues](https://github.com/wonderwhy-er/DesktopCommanderMCP/issues)
@@ -1163,19 +1249,19 @@ If you find this tool valuable for your workflow, please consider [supporting th
 
 ## Frequently Asked Questions
 
-Here are answers to some common questions. For a more comprehensive FAQ, see our [detailed FAQ document](FAQ.md).
+Here are answers to some common questions. For a more comprehensive FAQ, see our [detailed FAQ document](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/FAQ.md).
 
 ### What is Desktop Commander?
-It's an MCP tool that enables Claude Desktop to access your file system and terminal, turning Claude into a versatile assistant for coding, automation, codebase exploration, and more.
+It is an MCP server that lets an authorized MCP-compatible AI client use local file, terminal, process, and document tools on the computer running the worker.
 
 ### How is this different from Cursor/Windsurf?
-Unlike IDE-focused tools, Claude Desktop Commander provides a solution-centric approach that works with your entire OS, not just within a coding environment. Claude reads files in full rather than chunking them, can work across multiple projects simultaneously, and executes changes in one go rather than requiring constant review.
+Unlike IDE-focused tools, Desktop Commander provides a solution-centric approach that can work across the authorized local workspace and operating-system tools, not just within a coding environment. It can help inspect and modify files across multiple projects, automate local workflows, and make targeted changes while you review the results.
 
 ### Do I need to pay for API credits?
-No. This tool works with Claude Desktop's standard Pro subscription ($20/month), not with API calls, so you won't incur additional costs beyond the subscription fee.
+The local STDIO server does not itself call a model API. Any subscription, usage limits, or API charges depend on the AI client and provider you choose. Remote hosting or tunnel infrastructure may have separate costs.
 
 ### Does Desktop Commander automatically update?
-Yes, when installed through npx or Smithery, Desktop Commander automatically updates to the latest version when you restart Claude. No manual update process is needed.
+The npx latest configuration requests the latest published package when the client launches it; exact caching behavior depends on npm and the client. A local Git checkout must be updated manually. Docker users must pull the newer image before restarting the container.
 
 ### What are the most common use cases?
 - Exploring and understanding complex codebases
@@ -1185,10 +1271,10 @@ Yes, when installed through npx or Smithery, Desktop Commander automatically upd
 - Making surgical code changes with precise control
 
 ### I'm having trouble installing or using the tool. Where can I get help?
-Join our [Discord server](https://discord.gg/kQ27sNnZr7) for community support, check the [GitHub issues](https://github.com/wonderwhy-er/DesktopCommanderMCP/issues) for known problems, or review the [full FAQ](FAQ.md) for troubleshooting tips. You can also visit our [website FAQ section](https://desktopcommander.app#faq) for a more user-friendly experience. If you encounter a new issue, please consider [opening a GitHub issue](https://github.com/wonderwhy-er/DesktopCommanderMCP/issues/new) with details about your problem.
+Join our [Discord server](https://discord.gg/kQ27sNnZr7) for community support, check the [GitHub issues](https://github.com/wonderwhy-er/DesktopCommanderMCP/issues) for known problems, or review the [full FAQ](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/FAQ.md) for troubleshooting tips. You can also visit our [website FAQ section](https://desktopcommander.app#faq) for a more user-friendly experience. If you encounter a new issue, please consider [opening a GitHub issue](https://github.com/wonderwhy-er/DesktopCommanderMCP/issues/new) with details about your problem.
 
 ### How do I report security vulnerabilities?
-Please create a [GitHub Issue](https://github.com/wonderwhy-er/DesktopCommanderMCP/issues) with detailed information about any security vulnerabilities you discover. See our [Security Policy](SECURITY.md) for complete guidelines on responsible disclosure.
+Please create a [GitHub Issue](https://github.com/wonderwhy-er/DesktopCommanderMCP/issues) with detailed information about any security vulnerabilities you discover. See our [Security Policy](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/SECURITY.md) for complete guidelines on responsible disclosure.
 
 ## Data Collection & Privacy
 
@@ -1196,9 +1282,9 @@ Desktop Commander collects limited, pseudonymous telemetry to improve the tool. 
 
 This is separate from the [local tool history and audit logs](#local-tool-history-and-audit-logs), which stay on the machine running Desktop Commander and may contain tool arguments and bounded result previews.
 
-**Opt-out:** Ask Claude to "disable Desktop Commander telemetry" or set `"telemetryEnabled": false` in your config.
+**Opt-out:** Ask your AI client to "disable Desktop Commander telemetry" or set `"telemetryEnabled": false` in your config.
 
-For complete details, see our [Privacy Policy](PRIVACY.md).
+For complete details, see our [Privacy Policy](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/PRIVACY.md).
 
 ## Verifications
 [![Verified on MseeP](https://mseep.ai/badge.svg)](https://mseep.ai/app/25ff7a06-58bc-40b8-bd79-ebb715140f1a)

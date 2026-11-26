@@ -10,9 +10,9 @@
  * 2. Bump version (package.json, server.json, src/version.ts, manifest.json)
  * 3. Commit, tag vX.Y.Z, push main + tag  ← this starts the CI release
  *
- * CI then builds the MCPB, creates the GitHub release with the .mcpb asset
- * (picked up by Anthropic's directory scanner), publishes to npm, and
- * publishes to the MCP Registry via OIDC. No local npm login or
+ * CI then builds the MCPB, publishes to npm, creates a GitHub release with
+ * the .mcpb asset (available for separate directory ingestion, which must be
+ * confirmed separately), and publishes to the MCP Registry via OIDC. No local npm login or
  * mcp-publisher setup is needed for a normal release.
  *
  * Alpha releases (--alpha) are the exception: they publish to npm directly
@@ -101,6 +101,29 @@ function bumpPreview(version, type) {
 }
 
 /**
+ * Official publishing is trusted only for the upstream repository. A fork must
+ * not accidentally publish under the upstream npm or MCP Registry identity.
+ */
+function assertCanonicalReleaseRepository() {
+    const remoteUrl = execSilent('git remote get-url origin', { ignoreError: true }).trim().toLowerCase();
+    const allowedRemotes = [
+        'https://github.com/wonderwhy-er/desktopcommandermcp',
+        'https://github.com/wonderwhy-er/desktopcommandermcp.git',
+        'git@github.com:wonderwhy-er/desktopcommandermcp',
+        'git@github.com:wonderwhy-er/desktopcommandermcp.git',
+        'ssh://git@github.com/wonderwhy-er/desktopcommandermcp',
+        'ssh://git@github.com/wonderwhy-er/desktopcommandermcp.git',
+    ];
+    if (!allowedRemotes.includes(remoteUrl)) {
+        throw new Error(
+            'Refusing official release from origin=' + (remoteUrl || '(missing)') + '. ' +
+            'The npm package and MCP Registry identity are owned by wonderwhy-er/DesktopCommanderMCP. ' +
+            'Use a fork for development and submit a pull request; do not publish from the fork.'
+        );
+    }
+}
+
+/**
  * Calculate alpha version from current version
  * - "0.2.28" → "0.2.29-alpha.0"
  * - "0.2.29-alpha.0" → "0.2.29-alpha.1"
@@ -183,7 +206,7 @@ function parseArgs() {
                 if (arg.startsWith('--tag=')) {
                     options.tag = arg.slice('--tag='.length);
                     if (!options.tag) {
-                        printError('--tag= requires a value, e.g. --tag=v0.2.48');
+                        printError('--tag= requires a value, e.g. --tag=vX.Y.Z');
                         process.exit(1);
                     }
                     break;
@@ -226,13 +249,13 @@ function showHelp() {
     console.log('  tags, and publishes the non-skipped targets.');
     console.log('');
     console.log('Examples:');
-    console.log('  node scripts/publish-release.cjs              # Patch release (0.2.16 -> 0.2.17)');
-    console.log('  node scripts/publish-release.cjs --minor      # Minor release (0.2.16 -> 0.3.0)');
+    console.log('  node scripts/publish-release.cjs              # Patch release (0.3.4 -> 0.3.5)');
+    console.log('  node scripts/publish-release.cjs --minor      # Minor release (0.3.4 -> 0.4.0)');
     console.log('  node scripts/publish-release.cjs --dry-run    # Preview without releasing');
     console.log('  node scripts/publish-release.cjs --alpha      # Alpha to npm only');
     console.log('  node scripts/publish-release.cjs --skip-registry        # New release, npm + GitHub only');
-    console.log('  node scripts/publish-release.cjs --tag=v0.2.48          # Re-run a failed release');
-    console.log('  node scripts/publish-release.cjs --tag=v0.2.48 --skip-npm  # Re-run, registry/release only');
+    console.log('  node scripts/publish-release.cjs --tag=vX.Y.Z             # Re-run a failed release');
+    console.log('  node scripts/publish-release.cjs --tag=vX.Y.Z --skip-npm   # Re-run, registry/release only');
 }
 
 /**
@@ -249,7 +272,7 @@ async function dispatchRelease(options) {
         process.exit(1);
     }
 
-    const ghArgs = ['workflow', 'run', 'release.yml', '--ref', 'main'];
+    const ghArgs = ['workflow', 'run', 'release.yml', '--repo', 'wonderwhy-er/DesktopCommanderMCP', '--ref', 'main'];
     if (options.tag) {
         ghArgs.push('-f', `tag=${options.tag}`);
     } else {
@@ -301,7 +324,7 @@ async function dispatchRelease(options) {
 }
 
 /**
- * Rehearsal: force-push a test-v<version> tag at the current HEAD. CI runs the
+ * Rehearsal: create a test-v<version> tag at the current HEAD without force-moving existing tags. CI runs the
  * full pipeline in safety mode — npm publish --dry-run, DRAFT GitHub release,
  * registry validate + OIDC login without publish. Works from any branch, so a
  * changed workflow can be tested before it reaches main (tag-triggered runs
@@ -309,12 +332,22 @@ async function dispatchRelease(options) {
  */
 async function rehearsalRelease(options) {
     const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
+    const versionParts = String(pkg.version).split('.');
+    if (versionParts.length !== 3 || versionParts.some(part => !/^[0-9]+$/.test(part))) {
+        throw new Error(`Rehearsals require a stable X.Y.Z version; current version is ${pkg.version}`);
+    }
     const tag = `test-v${pkg.version}`;
+    const head = execSilent('git rev-parse HEAD', { ignoreError: true }).trim();
+    const localTag = execSilent('git rev-parse --verify refs/tags/' + tag + '^{commit}', { ignoreError: true }).trim();
+    const remoteTag = execSilent(`git ls-remote origin refs/tags/${tag} | awk '{print $1}'`, { ignoreError: true }).trim();
+    if ((localTag && localTag !== head) || (remoteTag && remoteTag !== head)) {
+        throw new Error(`${tag} already exists at a different commit. Refusing to move a published tag; delete the old rehearsal tag explicitly before retrying.`);
+    }
     const branch = execSilent('git rev-parse --abbrev-ref HEAD', { ignoreError: true }).trim();
     const dirty = execSilent('git status --porcelain', { ignoreError: true }).trim();
 
     printStep(`Rehearsal: run the release pipeline in CI without publishing anything.`);
-    printInfo(`Tag ${tag} will be force-pushed at HEAD of "${branch}" — CI runs THAT commit's workflow.`);
+    printInfo("Tag " + tag + " will point to HEAD of " + branch + "; CI runs that commit workflow. Existing tags are never force-moved.");
     printInfo('CI will: build the MCPB, npm publish --dry-run, create a DRAFT release');
     printInfo('with the .mcpb attached, validate server.json, and prove the registry');
     printInfo('OIDC login. Nothing is published anywhere.');
@@ -324,7 +357,7 @@ async function rehearsalRelease(options) {
     console.log('');
 
     if (options.dryRun) {
-        printWarning(`DRY RUN - would run: git tag -f ${tag} && git push -f origin ${tag}`);
+        printWarning(`DRY RUN - would create ${tag} at HEAD and push it only if the tag does not already exist at another commit.`);
         return;
     }
 
@@ -333,8 +366,9 @@ async function rehearsalRelease(options) {
         return;
     }
 
-    exec(`git tag -f ${tag}`);
-    exec(`git push -f origin ${tag}`);
+    if (!localTag) exec(`git tag ${tag}`);
+    if (!remoteTag) exec(`git push origin refs/tags/${tag}`);
+    else printInfo(`${tag} already points to HEAD on origin; reusing the existing tag.`);
     printSuccess(`Rehearsal started for ${tag}`);
     printInfo(`Watch it: ${REPO_URL}/actions/workflows/release.yml`);
     console.log('');
@@ -350,6 +384,8 @@ async function publishRelease() {
         showHelp();
         return;
     }
+
+    assertCanonicalReleaseRepository();
 
     if (options.rehearsal) {
         if (options.alpha || options.tag || options.skipNpm || options.skipRegistry || options.skipGithubRelease) {
@@ -446,6 +482,15 @@ async function publishRelease() {
         process.exit(1);
     }
 
+    // Do not cut a release from a stale or locally divergent main branch.
+    exec('git fetch --quiet origin refs/heads/main:refs/remotes/origin/main');
+    const localMain = execSilent('git rev-parse HEAD', { ignoreError: true }).trim();
+    const remoteMain = execSilent('git rev-parse origin/main', { ignoreError: true }).trim();
+    if (!localMain || localMain !== remoteMain) {
+        printError('Local main is not exactly aligned with origin/main. Update main with a fast-forward before releasing.');
+        process.exit(1);
+    }
+
     // Show the full plan and get one confirmation before anything runs
     const plannedVersion = bumpPreview(currentVersion, options.bumpType);
     console.log('Release plan:');
@@ -453,7 +498,7 @@ async function publishRelease() {
     console.log(`  2. Bump version ${currentVersion} → ${plannedVersion} and commit`);
     console.log(`  3. Push main + tag v${plannedVersion} to origin — this starts the CI release:`);
     console.log('     build MCPB → publish npm → GitHub release with .mcpb asset');
-    console.log('     (picked up by the Claude directory) → publish MCP Registry');
+    console.log('     (MCPB asset available for separate directory ingestion) → publish MCP Registry');
     console.log('');
 
     if (!options.dryRun && !options.yes && !(await confirm(`Release v${plannedVersion} now?`))) {
@@ -507,9 +552,8 @@ Automated release commit with version bump from ${currentVersion} to ${newVersio
     exec(`git tag ${tagName}`);
     printSuccess(`Tag ${tagName} created`);
 
-    exec('git push origin main');
-    exec(`git push origin ${tagName}`);
-    printSuccess(`Pushed main and ${tagName} — CI release started`);
+    exec(`git push --atomic origin main refs/tags/${tagName}`);
+    printSuccess(`Pushed main and ${tagName} atomically — CI release started`);
     console.log('');
 
     console.log('╔══════════════════════════════════════════════════════════╗');

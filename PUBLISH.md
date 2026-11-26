@@ -1,5 +1,7 @@
 # Release Guide for Desktop Commander MCP
 
+> **Upstream-only release authority:** Official npm and MCP Registry publishing belongs to `wonderwhy-er/DesktopCommanderMCP`. A fork such as `HuYang-s/desktopcommandermcp` is for development and pull requests only. The release CLI and GitHub workflow now fail closed outside the canonical upstream repository. Do not try to bypass that guard.
+
 Releases are published by CI (`.github/workflows/release.yml`). A release goes to
 **four places from one trigger**:
 
@@ -9,19 +11,18 @@ Releases are published by CI (`.github/workflows/release.yml`). A release goes t
    directory pipeline; actual ingestion depends on Anthropic and must be verified
 4. **MCP Registry** — `io.github.wonderwhy-er/desktop-commander`
 
-**Who can release:** anyone with write (push) access to this repository. Both the
-tag push and the Actions "Run workflow" button require write permission. No npm
-login, no mcp-publisher, no personal auth, no secrets anywhere — CI publishes
-to npm via OIDC trusted publishing and to the MCP Registry via GitHub OIDC.
+**Who can release:** authorized maintainers with write access to the canonical upstream repository and its configured OIDC trust. Both the tag push and the Actions Run workflow button require write permission. No long-lived npm or MCP Registry publishing token is stored in GitHub secrets; CI uses OIDC trusted publishing. Fork maintainers cannot publish the upstream package or registry identity.
+
+The workflow uses one global concurrency group to prevent overlapping registry writes. Start one release at a time and check Actions before dispatching another: GitHub keeps one running and one pending run per group, so a newer pending run can replace an older pending run.
 
 ---
 
 ## Normal release (terminal)
 
 ```bash
-npm run release          # patch  (0.2.47 → 0.2.48)
-npm run release:minor    # minor  (0.2.47 → 0.3.0)
-npm run release:major    # major  (0.2.47 → 1.0.0)
+npm run release          # patch bump from the current stable version
+npm run release:minor    # minor bump from the current stable version
+npm run release:major    # major bump from the current stable version
 npm run release:dry      # preview the plan, change nothing
 ```
 
@@ -30,21 +31,19 @@ The script shows the full plan and asks for one confirmation:
 ```
 Release plan:
   1. Run tests (local, nothing changed yet)
-  2. Bump version 0.2.47 → 0.2.48 and commit
-  3. Push main + tag v0.2.48 to origin — this starts the CI release:
+  2. Bump the current version and commit
+  3. Push main + the new version tag atomically to origin — this starts the CI release:
      build MCPB → publish npm → GitHub release with .mcpb asset
-     (picked up by the Claude directory) → publish MCP Registry
+     (MCPB asset made available for directory ingestion; verify separately) → publish MCP Registry
 
-Release v0.2.48 now? [y/N]
+Release the planned version now? [y/N]
 ```
 
 After you confirm: tests run locally, the version is bumped and committed, and
 the tag push hands off to CI. Watch the run at
 https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release.yml
 
-Requirements: on `main`, clean working tree, tests passing. `--yes` skips the
-prompt. `npm run release -- --skip-tests` dispatches CI with the test-suite
-skip checkbox set; CI still builds and verifies the MCPB before publishing.
+Requirements: on `main`, clean working tree, `origin` must point to the canonical upstream repository, and local `main` must exactly match `origin/main`. The script fetches and checks this before changing version files. The commit and tag are pushed with one atomic Git operation so they cannot land separately. `--yes` skips the prompt. `npm run release -- --skip-tests` dispatches CI with the test-suite skip checkbox set; CI still installs dependencies, validates all release metadata, builds the MCPB, and verifies its checksum before publishing.
 
 ## Normal release (GitHub UI — no local setup at all)
 
@@ -85,10 +84,10 @@ rest): re-release the existing tag — every publish step detects targets that
 already have the version and skips them, so only the missing ones run:
 
 ```bash
-npm run release -- --tag=v0.2.48        # completes whatever v0.2.48 is missing
+npm run release -- --tag=vX.Y.Z           # completes whatever this version is missing
 ```
 
-(or UI: Run workflow with `tag` = `v0.2.48`, nothing else)
+(or UI: Run workflow with `tag` = `vX.Y.Z`, nothing else)
 
 One ordering rule: the MCP Registry validates that the npm package exists, so
 you cannot publish a **new** version to the registry while skipping npm.
@@ -100,16 +99,13 @@ Publish npm first, complete the registry later with `--tag=`.
 npm run release:rehearsal
 ```
 
-Force-pushes a `test-v<version>` tag at your current HEAD (any branch). CI runs
-the **entire pipeline in safety mode**: MCPB is built for real, `npm publish
+Creates a `test-v<version>` tag at your current HEAD (any branch in the canonical upstream repository). Existing tags are never force-moved: if the same tag already points at another commit, the script stops and asks you to remove that old rehearsal tag explicitly. CI runs the **entire pipeline in safety mode**: MCPB is built for real, `npm publish
 --dry-run` (tarball contents in the log, nothing uploaded), the GitHub release
 is created as a **draft** with the `.mcpb` attached (invisible without repo
 write access), and the registry step validates `server.json` and proves the
 OIDC login without publishing.
 
-Use it to validate workflow changes before they reach main — tag-triggered
-runs execute the workflow file at the tagged commit, so your branch's copy is
-what runs. Repeatable: re-running force-moves the same tag.
+Use it to validate workflow changes before they reach main — tag-triggered runs execute the workflow file at the tagged commit, so your branch's copy is what runs. Re-running is safe only when the existing rehearsal tag still points to the same commit; the script will not rewrite it.
 
 Afterwards: check the run summary, optionally download the `.mcpb` from the
 draft and install it in Claude Desktop, then clean up:
@@ -130,7 +126,7 @@ first and use `--tag=vX.Y.Z` / the UI `tag` field instead — dispatch runs
 ## Alpha releases
 
 ```bash
-npm run release:alpha    # 0.2.47 → 0.2.48-alpha.0 → npm only, under the alpha dist-tag
+npm run release:alpha    # creates the next alpha prerelease from the current version; npm only
 ```
 
 Alphas are the one flow that still publishes from your machine (needs
@@ -171,10 +167,9 @@ Anthropic escalation remain separate operational steps.
 
 ## Release notes
 
-CI creates the GitHub release with GitHub's auto-generated notes (the list of
-merged PRs since the previous tag). Edit the release afterwards to curate them —
+CI creates the GitHub release with GitHub's auto-generated notes, grouped by the labels configured in [.github/release.yml](.github/release.yml) (features, fixes, security, maintenance, and documentation). Keep PR labels accurate so the generated notes are useful. Edit the release afterwards to curate them —
 editing notes after publishing is safe and doesn't affect npm, the registry, or
-the Claude directory (the scanner reads the `.mcpb` asset, not the notes).
+the directory-ingestion process (which reads the `.mcpb` asset, not the release notes); confirm availability separately.
 
 ---
 
@@ -182,9 +177,9 @@ the Claude directory (the scanner reads the `.mcpb` asset, not the notes).
 
 | What | Where | Why |
 |---|---|---|
-| npm trusted publisher | npmjs.com → `@wonderwhy-er/desktop-commander` → Settings → Trusted Publisher | GitHub Actions: user `wonderwhy-er`, repo `DesktopCommanderMCP`, workflow `release.yml`, environment empty. No token, no secret — CI publishes via OIDC with automatic provenance. Configured by any package owner. |
+| npm trusted publisher | npmjs.com → `@wonderwhy-er/desktop-commander` → Settings → Trusted Publisher | GitHub Actions: owner `wonderwhy-er`, repo `DesktopCommanderMCP`, workflow `release.yml`, environment empty. No token or secret — CI publishes via OIDC with provenance. Configured by the package owner. |
 | MCP Registry auth | nothing to set up | CI uses `mcp-publisher login github-oidc`; the registry grants `io.github.wonderwhy-er/*` to workflows running in this repo automatically. |
-| Claude directory channel | email to our Anthropic contact | one-time registration: repo `wonderwhy-er/DesktopCommanderMCP`, tag pattern `v*`, asset pattern `desktop-commander-*.mcpb`, maintainer contact. After this, every release is ingested automatically. |
+| Claude directory channel | confirm with the Anthropic directory team | one-time registration may be required for the repository, tag pattern `v*`, asset pattern `desktop-commander-*.mcpb`, and maintainer contact. Verify ingestion after each release; a GitHub release alone does not guarantee directory availability. |
 
 ## What runs where (reference)
 
@@ -194,9 +189,11 @@ the Claude directory (the scanner reads the `.mcpb` asset, not the notes).
 | Version bump + commit + tag | locally by the script | in CI by the workflow |
 | MCPB build, npm, GitHub release, registry | CI | CI |
 
-Version consistency is enforced twice: `scripts/sync-version.js` keeps
-`package.json`, `server.json`, and `src/version.ts` in lock-step, and CI
-refuses to publish if the tag and those files disagree.
+Version consistency is checked at release time by `scripts/validate-release-version.cjs`. It verifies `package.json`, both root package entries in `package-lock.json`, the matching npm entry and top-level version in `server.json`, `src/version.ts`, and the generated root MCPB manifest against `manifest.template.json`. CI runs the same validator before building and again in each publishing job for current release commits. Historical tags that predate the validator use the legacy package/server version check so re-releases remain possible. The MCPB archive is tested with `unzip -t` and published with a SHA-256 checksum asset.
+
+After building the MCPB, CI runs `node scripts/audit-release-bundle.cjs` against the actual production dependency tree staged in `mcpb-bundle`. High and critical production advisories block publishing; moderate and low advisories are reported for follow-up. Run `npm run build:mcpb` before `node scripts/audit-release-bundle.cjs` locally. Do not use `npm audit fix --force` to bypass a release gate; major dependency changes need compatibility tests.
+
+**Current 0.3.4 local audit finding:** the built bundle reports 1 high and 4 moderate advisories after updating `node-forge` from 1.4.0 to the patched 1.4.4. The remaining high finding affects `zod@3.25.76`; Zod v3 is also required by the current MCP SDK, so upgrading it to Zod v4.6.7 needs a compatibility review rather than a forced override. Moderate findings include `exceljs`/`uuid` and `glob`/`minimatch`. This version is not release-ready until the high finding is resolved or explicitly accepted by the upstream maintainers.
 
 ## Registry information
 

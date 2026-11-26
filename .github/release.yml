@@ -1,0 +1,30 @@
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+      - dependencies
+    authors:
+      - dependabot
+  categories:
+    - title: "🚀 Features"
+      labels:
+        - feature
+        - enhancement
+    - title: "🐛 Fixes"
+      labels:
+        - bug
+        - bugfix
+    - title: "🔒 Security"
+      labels:
+        - security
+    - title: "🧰 Maintenance and dependencies"
+      labels:
+        - maintenance
+        - chore
+    - title: "📚 Documentation"
+      labels:
+        - documentation
+        - docs
+    - title: "Other changes"
+      labels:
+        - "*"

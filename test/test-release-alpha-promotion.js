@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import releaseVersion from '../scripts/release-version.cjs';
+import { validateReleaseVersion } from '../scripts/validate-release-version.cjs';
 
 const { nextStableVersion } = releaseVersion;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -39,6 +40,7 @@ function fixture(current) {
         name: '@wonderwhy-er/desktop-commander', version: current,
     }));
     writeFileSync(path.join(tmp, 'server.json'), JSON.stringify({
+        name: 'io.github.wonderwhy-er/desktop-commander',
         version: '0.3.1',
         packages: [
             { registryType: 'npm', identifier: '@wonderwhy-er/desktop-commander', version: '0.3.1' },
@@ -84,6 +86,7 @@ test('alpha patch promotion synchronizes npm, server, lockfile, TS and MCPB mani
         expectedManifest.version = '0.3.2';
         delete expectedManifest.$schema;
         assert.deepEqual(manifest, expectedManifest);
+        assert.equal(validateReleaseVersion(tmp, '0.3.2').version, '0.3.2');
     } finally {
         rmSync(tmp, { recursive: true, force: true });
     }
@@ -108,17 +111,86 @@ test('GitHub workflow skip flag is opt-in and build/release checks remain mandat
     assert.match(workflow, /skip_tests:\s*\n\s+description:.*\n\s+required: false\s*\n\s+type: boolean\s*\n\s+default: false/);
     assert.match(workflow, /name: Run tests \(cut mode\)\s*\n\s+if: steps\.mode\.outputs\.mode == 'cut' && !inputs\.skip_tests/);
     assert.match(workflow, /name: Note skipped release tests\s*\n\s+if: steps\.mode\.outputs\.mode == 'cut' && inputs\.skip_tests/);
-    assert.match(workflow, /name: Install dependencies\s*\n\s+run: npm ci/);
-    assert.match(workflow, /name: Build MCPB bundle\s*\n\s+run: npm run build:mcpb/);
+    assert.ok(workflow.includes('name: Install dependencies'));
+    assert.ok(workflow.includes('GITHUB_TOKEN: ${{ github.token }} # authenticate the ripgrep postinstall download only'));
+    assert.ok(workflow.includes('run: npm ci'));
+    assert.ok(workflow.includes('name: Build MCPB bundle'));
+    assert.ok(workflow.includes('run: npm run build:mcpb'));
     assert.match(workflow, /name: Verify MCPB bundle/);
     assert.match(workflow, /git add package\.json package-lock\.json server\.json src\/version\.ts manifest\.json/);
     assert.doesNotMatch(workflow, /Current version .* is a pre-release; set a stable version first/);
+});
+
+test('release metadata validator detects lockfile version drift', () => {
+    const tmp = fixture('0.3.2-alpha.3');
+    try {
+        sync(tmp, '--bump');
+        assert.equal(validateReleaseVersion(tmp, '0.3.2').version, '0.3.2');
+        const lockPath = path.join(tmp, 'package-lock.json');
+        const lock = json(lockPath);
+        lock.packages[''].version = '9.9.9';
+        writeFileSync(lockPath, JSON.stringify(lock));
+        assert.throws(() => validateReleaseVersion(tmp), /package-lock.json root package version mismatch/);
+    } finally {
+        rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test('release workflow is upstream-only, serialized, least-privilege and verifies checksums', () => {
+    const workflow = readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+    assert.ok(workflow.includes('wonderwhy-er/desktopcommandermcp'));
+    assert.ok(workflow.includes('group: desktop-commander-release'));
+    assert.ok(workflow.includes('id-token: write # npm trusted publishing OIDC'));
+    assert.ok(workflow.includes('id-token: write # MCP Registry OIDC'));
+    assert.ok(workflow.includes('scripts/validate-release-version.cjs'));
+    assert.ok(workflow.includes('sha256sum --check'));
+    assert.ok(workflow.includes('gh release upload'));
+    assert.ok(workflow.includes('node scripts/audit-release-bundle.cjs'));
+    assert.ok(workflow.includes('git merge-base --is-ancestor HEAD origin/main'));
+    assert.ok(workflow.includes('persist-credentials: false'));
+    assert.ok(workflow.includes('gh auth setup-git'));
+    assert.ok(!workflow.includes('  GITHUB_TOKEN: ${{ github.token }}\n  # Chrome is never launched'));
+
+});
+
+test('release CLI refuses a fork remote before attempting any release action', () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'dc-release-fork-'));
+    try {
+        execFileSync('git', ['init', '-q'], { cwd: tmp });
+        execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/HuYang-s/desktopcommandermcp.git'], { cwd: tmp });
+        const result = spawnSync(process.execPath, [path.join(root, 'scripts/publish-release.cjs'), '--skip-tests', '--dry-run'], {
+            cwd: tmp, encoding: 'utf8',
+        });
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /Refusing official release/);
+    } finally {
+        rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test('release audit fails closed when the MCPB bundle has not been built', () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'dc-release-audit-'));
+    try {
+        const result = spawnSync(process.execPath, [path.join(root, 'scripts/audit-release-bundle.cjs')], {
+            cwd: tmp, encoding: 'utf8',
+        });
+        assert.equal(result.status, 2);
+        assert.match(result.stderr, /MCPB production bundle not found/);
+    } finally {
+        rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test('release rehearsal no longer force-moves an existing tag', () => {
+    const script = readFileSync(path.join(root, 'scripts/publish-release.cjs'), 'utf8');
+    assert.match(script, /Refusing to move a published tag/);
+    assert.doesNotMatch(script, /git tag -f|git push -f origin/);
 });
 
 test('local CLI --skip-tests dispatches CI rather than running local tests', () => {
     const result = execFileSync(process.execPath, [
         path.join(root, 'scripts/publish-release.cjs'), '--skip-tests', '--dry-run',
     ], { cwd: root, encoding: 'utf8' });
-    assert.match(result, /gh workflow run release\.yml --ref main -f bump=patch -f skip_tests=true/);
+    assert.ok(result.includes('gh workflow run release.yml --repo wonderwhy-er/DesktopCommanderMCP --ref main -f bump=patch -f skip_tests=true'));
     assert.match(result, /DRY RUN - not dispatching/);
 });

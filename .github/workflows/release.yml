@@ -12,8 +12,11 @@
 #      triggers a second run — this run carries on with the release.)
 #
 # Publishing = build MCPB → npm publish → wait → GitHub release + .mcpb asset
-# (Anthropic's directory scanner ingests it from there) → MCP Registry publish
+# (available for the separate directory-ingestion process) → MCP Registry publish
 # (OIDC, no secrets).
+#
+# This workflow is the upstream publisher. Forks must not use the upstream
+# npm package or MCP Registry identity; the preflight below fails closed.
 #
 # Three jobs in order:
 #
@@ -75,7 +78,7 @@ on:
         type: boolean
         default: false
       tag:
-        description: 'OR: re-release an existing tag (e.g. v0.2.48) after a failed run'
+        description: 'OR: re-release an existing tag (e.g. vX.Y.Z) after a failed run'
         required: false
         type: string
         default: ''
@@ -95,23 +98,21 @@ on:
         type: boolean
         default: false
       skip_github_release:
-        description: 'Skip GitHub release + MCPB asset (Claude directory will not see this version)'
+        description: 'Skip GitHub release + MCPB asset (no directory-ingestion asset is produced)'
         required: false
         type: boolean
         default: false
 
 permissions:
-  contents: write   # create the GitHub release + upload the .mcpb asset; push the bump commit/tag in cut mode
-  id-token: write   # MCP Registry OIDC login
+  contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  # Serialize all tags and manual dispatches to avoid concurrent registry publishes.
+  # GitHub retains one running and one pending run per group; dispatch releases sequentially.
+  group: desktop-commander-release
   cancel-in-progress: false
 
 env:
-  # @vscode/ripgrep's postinstall queries api.github.com; unauthenticated calls
-  # rate-limit on shared runner IPs. Also authenticates the gh CLI steps.
-  GITHUB_TOKEN: ${{ github.token }}
   # Chrome is never launched in this workflow (puppeteer is a transitive dep).
   PUPPETEER_SKIP_DOWNLOAD: '1'
   REGISTRY_VERSION_URL: 'https://registry.modelcontextprotocol.io/v0.1/servers/io.github.wonderwhy-er%2Fdesktop-commander/versions'
@@ -128,7 +129,25 @@ jobs:
       tag: ${{ steps.ver.outputs.tag }}
       version: ${{ steps.ver.outputs.version }}
       publish_ref: ${{ steps.publishref.outputs.ref }}
+    permissions:
+      contents: write # only this job pushes the release commit/tag
+
     steps:
+      - name: Verify release authority
+        env:
+          REPOSITORY: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          if [ "${REPOSITORY,,}" != "wonderwhy-er/desktopcommandermcp" ]; then
+            echo "::error::Official npm and MCP Registry publishing is disabled for forks. Submit changes to wonderwhy-er/DesktopCommanderMCP instead."
+            exit 1
+          fi
+          if [ "$EVENT" = "workflow_dispatch" ] && [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Manual releases must be dispatched from main; feature-branch workflow files are not trusted publishers."
+            exit 1
+          fi
+
       # Four entry paths:
       #   push of a v* tag         → mode=tag, release that tag
       #   push of a test-v* tag    → mode=tag + rehearsal (nothing publishes)
@@ -190,6 +209,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ steps.mode.outputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -202,6 +223,8 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # authenticate the ripgrep postinstall download only
         run: npm ci
 
       # Cut mode normally runs tests. Skipping is explicit and opt-in for a
@@ -222,6 +245,7 @@ jobs:
         id: bump
         if: steps.mode.outputs.mode == 'cut'
         env:
+          GH_TOKEN: ${{ github.token }}
           BUMP: ${{ inputs.bump }}
           REHEARSAL: ${{ steps.mode.outputs.rehearsal }}
           SKIP_NPM: ${{ inputs.skip_npm }}
@@ -288,10 +312,18 @@ jobs:
           if [ "$MODE" = "tag" ] && [ "$TAG" != "$EXPECTED_TAG" ]; then
             echo "Version mismatch: tag=$EXPECTED_TAG but package.json=$VERSION"; exit 1
           fi
-          SRV=$(node -p "require('./server.json').version")
-          SRV_PKG=$(node -p "require('./server.json').packages[0].version")
-          if [ "$SRV" != "$VERSION" ] || [ "$SRV_PKG" != "$VERSION" ]; then
-            echo "Version mismatch: package.json=$VERSION server.json=$SRV server.json.packages[0]=$SRV_PKG"; exit 1
+          if [ "$MODE" = "tag" ] && [ "$REHEARSAL" != "true" ] && ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "Release tag must point to a commit reachable from origin/main"; exit 1
+          fi
+          if [ -f scripts/validate-release-version.cjs ]; then
+            node scripts/validate-release-version.cjs "$VERSION"
+          else
+            # Backward-compatible re-run for historical tags created before the validator existed.
+            LEGACY_PKG=$(node -p "require('./package.json').version")
+            LEGACY_SERVER=$(node -p "require('./server.json').version")
+            if [ "$LEGACY_PKG" != "$VERSION" ] || [ "$LEGACY_SERVER" != "$VERSION" ]; then
+              echo "Historical tag version mismatch: package=$LEGACY_PKG server=$LEGACY_SERVER expected=$VERSION"; exit 1
+            fi
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -303,7 +335,12 @@ jobs:
       # linux-x64 binary here, so it stays inert in the MCPB on mac/win —
       # accepted for now to keep the bundle at ~52 MB.
       - name: Build MCPB bundle
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # authenticate the bundled ripgrep binary download only
         run: npm run build:mcpb
+
+      - name: Audit bundled production dependencies
+        run: node scripts/audit-release-bundle.cjs
 
       # Last cheap failure. Everything after this either pushes a tag or
       # publishes, so the bundle has to be proven correct here.
@@ -327,7 +364,10 @@ jobs:
           else
             echo "New release missing repository-root manifest"; exit 1
           fi
-          ls -l "$MCPB"
+          unzip -tq "$MCPB"
+          sha256sum "$MCPB" > "$MCPB.sha256"
+          sha256sum --check "$MCPB.sha256"
+          ls -l "$MCPB" "$MCPB.sha256"
 
       # Point of no return, and the only step that writes to origin. Tests,
       # the version checks and the bundle build have all passed by now, so a
@@ -336,6 +376,7 @@ jobs:
       - name: Push release commit and tag (cut mode)
         if: steps.mode.outputs.mode == 'cut' && steps.bump.outputs.resumed != 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.ver.outputs.tag }}
           VERSION: ${{ steps.ver.outputs.version }}
           REHEARSAL: ${{ steps.mode.outputs.rehearsal }}
@@ -352,6 +393,7 @@ jobs:
           if [ "$REHEARSAL" = "true" ]; then
             echo "REHEARSAL: would push HEAD:main and $TAG, pushing nothing"; exit 0
           fi
+          gh auth setup-git
           git push --atomic origin HEAD:main "refs/tags/$TAG"
           echo "Pushed $TAG (a GITHUB_TOKEN push triggers nothing; this run continues the release)"
 
@@ -376,6 +418,7 @@ jobs:
           name: release-assets
           path: |
             desktop-commander-*.mcpb
+            desktop-commander-*.mcpb.sha256
             package.json
             package-lock.json
             server.json
@@ -389,6 +432,9 @@ jobs:
     needs: prepare
     if: ${{ !inputs.skip_npm }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing OIDC
     env:
       REHEARSAL: ${{ needs.prepare.outputs.rehearsal }}
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -398,6 +444,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.publish_ref }}
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -418,14 +465,24 @@ jobs:
       - &verify_release_assets
         name: Verify release assets
         run: |
-          test -f "desktop-commander-$VERSION.mcpb" || { echo "bundle for $VERSION missing from the artifact"; exit 1; }
-          PKG=$(node -p "require('./package.json').version")
-          SRV=$(node -p "require('./server.json').version")
-          if [ "$PKG" != "$VERSION" ] || [ "$SRV" != "$VERSION" ]; then
-            echo "artifact version mismatch: package.json=$PKG server.json=$SRV expected=$VERSION"; exit 1
+          MCPB="desktop-commander-$VERSION.mcpb"
+          test -f "$MCPB" || { echo "bundle for $VERSION missing from the artifact"; exit 1; }
+          test -f "$MCPB.sha256" || { echo "checksum for $VERSION missing from the artifact"; exit 1; }
+          unzip -tq "$MCPB"
+          sha256sum --check "$MCPB.sha256"
+          if [ -f scripts/validate-release-version.cjs ]; then
+            node scripts/validate-release-version.cjs "$VERSION"
+          else
+            LEGACY_PKG=$(node -p "require('./package.json').version")
+            LEGACY_SERVER=$(node -p "require('./server.json').version")
+            if [ "$LEGACY_PKG" != "$VERSION" ] || [ "$LEGACY_SERVER" != "$VERSION" ]; then
+              echo "Historical artifact version mismatch: package=$LEGACY_PKG server=$LEGACY_SERVER expected=$VERSION"; exit 1
+            fi
           fi
 
       - name: Install dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # authenticate the ripgrep postinstall download only
         run: npm ci
 
       # npm auth: OIDC trusted publishing — no token, no secret. Configured on
@@ -459,6 +516,9 @@ jobs:
         (!inputs.skip_github_release || !inputs.skip_registry)
       }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # GitHub release + MCPB/checksum assets
+      id-token: write # MCP Registry OIDC
     # Set a 7-minute Wait timer for this environment under Settings → Environments.
     environment: release-after-npm
     env:
@@ -474,6 +534,7 @@ jobs:
       - name: Create GitHub release and attach MCPB
         if: ${{ !inputs.skip_github_release }}
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
           REHEARSAL: ${{ needs.prepare.outputs.rehearsal }}
@@ -491,7 +552,7 @@ jobs:
               gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
                 --title "REHEARSAL — $TAG" --generate-notes
             fi
-            gh release upload "$TAG" "$MCPB" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" "$MCPB" "$MCPB.sha256" --repo "$GITHUB_REPOSITORY" --clobber
             echo "REHEARSAL: draft release with .mcpb at https://github.com/$GITHUB_REPOSITORY/releases (visible to repo collaborators only)"
             exit 0
           fi
@@ -499,7 +560,7 @@ jobs:
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "Release Notes — $TAG" --generate-notes --verify-tag
           fi
-          gh release upload "$TAG" "$MCPB" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" "$MCPB" "$MCPB.sha256" --repo "$GITHUB_REPOSITORY" --clobber
 
       # Unpinned on purpose: the registry docs recommend `latest`, and an
       # outdated binary can fail OIDC with an audience error. Pin only if an
@@ -572,7 +633,8 @@ jobs:
             else
               echo "## Release $TAG"
               echo "- GitHub release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
-              echo "- MCPB asset: desktop-commander-$VERSION.mcpb (picked up by the Claude directory scanner)"
+              echo "- MCPB asset: desktop-commander-$VERSION.mcpb (verify with the attached .sha256 file)"
+              echo "- MCPB checksum: desktop-commander-$VERSION.mcpb.sha256"
               echo "- MCP Registry: io.github.wonderwhy-er/desktop-commander @ $VERSION"
             fi
           } >> "$GITHUB_STEP_SUMMARY"

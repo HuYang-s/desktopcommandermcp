@@ -71,7 +71,8 @@
     "logs:export": "npm run build && node scripts/export-fuzzy-logs.js",
     "count-tokens": "npm run build && node scripts/count-tokens.js",
     "count-tokens:json": "npm run build && node scripts/count-tokens.js --json",
-    "device:start:local": "npm run build && DC_ENV=development MCP_SERVER_URL=http://mcp.localhost:3007 npm run device:start:dev"
+    "device:start:local": "npm run build && DC_ENV=development MCP_SERVER_URL=http://mcp.localhost:3007 npm run device:start:dev",
+    "validate:release-version": "node scripts/validate-release-version.cjs"
   },
   "publishConfig": {
     "access": "public"
@@ -118,7 +119,7 @@
     "markdown-it": "^14.1.0",
     "md-to-pdf": "^5.2.5",
     "mqtt": "5.16.0",
-    "node-forge": "1.4.0",
+    "node-forge": "1.4.4",
     "open": "^10.2.0",
     "pdf-lib": "^1.17.1",
     "pizzip": "^3.2.0",

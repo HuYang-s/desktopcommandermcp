@@ -14,7 +14,7 @@ stdio worker is independent of the native desktop manager and its WebView.
   per session; active and completed groups each have a 32 Mi character and
   400,000 line budget. Older output is evicted with existing warnings.
 - Ripgrep JSON lines above 16 Mi characters are skipped with file attribution.
-  Search results have an estimated 2 MiB retained-result budget per session
+  Search results have an estimated 8 MiB retained-result budget per session
   and 32 MiB across cached sessions. Exhausted searches explicitly report
   incomplete results; narrow the path or file pattern to continue.
 - Tool history snapshots retain at most 4 KiB each of arguments and output.

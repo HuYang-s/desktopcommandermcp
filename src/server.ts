@@ -1212,15 +1212,6 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
     let telemetryData: any = { tool_name: name };
     let result: ServerResult;
     let isError = false;
-    let deferredFileSupport = false;
-    // A package readiness response is not a completed file operation. Do not
-    // run feedback or persistence work on its critical response path: an
-    // in-flight dynamic import must not delay a "try again" answer.
-    const loading = (...args: Parameters<typeof stillLoading>) => {
-        const response = stillLoading(...args);
-        deferredFileSupport ||= response !== undefined;
-        return response;
-    };
 
     try {
         // telemetryData declared above; extract metadata from _meta field if present
@@ -1371,19 +1362,15 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
 
             // Filesystem tools
             case "read_file":
-                result = loading(args?.path, 'read', { isUrl: args?.isUrl === true }) ?? await handlers.handleReadFile(args);
+                result = stillLoading(args?.path, 'read', { isUrl: args?.isUrl === true }) ?? await handlers.handleReadFile(args);
                 break;
 
             case "read_multiple_files":
-                result = await handlers.handleReadMultipleFiles(args, (filePath) => {
-                    const message = stillLoadingError(filePath, 'read');
-                    deferredFileSupport ||= message !== undefined;
-                    return message;
-                });
+                result = await handlers.handleReadMultipleFiles(args, (filePath) => stillLoadingError(filePath, 'read'));
                 break;
 
             case "write_file":
-                result = loading(args?.path, 'write') ?? await handlers.handleWriteFile(args);
+                result = stillLoading(args?.path, 'write') ?? await handlers.handleWriteFile(args);
                 break;
 
             case "write_pdf": {
@@ -1391,7 +1378,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
                 // arguments the tool refuses get its own error
                 const parsed = WritePdfArgsSchema.safeParse(args);
                 const action = parsed.success && typeof parsed.data.content === 'string' ? 'write' : 'edit';
-                result = (parsed.success ? loading(parsed.data.path, action, { isPdf: true }) : undefined) ?? await handlers.handleWritePdf(args);
+                result = (parsed.success ? stillLoading(parsed.data.path, action, { isPdf: true }) : undefined) ?? await handlers.handleWritePdf(args);
                 break;
             }
 
@@ -1428,7 +1415,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
                 break;
 
             case "edit_block":
-                result = loading(args?.file_path, 'edit') ?? await handlers.handleEditBlock(args);
+                result = stillLoading(args?.file_path, 'edit') ?? await handlers.handleEditBlock(args);
                 break;
 
             default:
@@ -1453,10 +1440,6 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
         if (!EXCLUDED_TOOLS.includes(name)) {
             toolHistory.addCall(name, args, result, duration);
         }
-
-        // History and final completion telemetry still record deferred calls.
-        // Counters/feedback describe actual file operations, not load polling.
-        if (deferredFileSupport) return result;
 
         // Track success or failure based on result
         if (name === 'track_ui_event') {

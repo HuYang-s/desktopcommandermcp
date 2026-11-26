@@ -23,12 +23,12 @@ export default async function runTests() {
     console.log('✓ completed search cache retains the most recently read sessions within its cap');
     {
       const big = path.join(dir, 'many.txt');
-      await fs.writeFile(big, ('needle' + 'x'.repeat(100) + '\n').repeat(25000));
+      await fs.writeFile(big, ('needle' + 'x'.repeat(100) + '\n').repeat(50000));
       const started = await manager.startSearch({ ...options, rootPath: big, contextLines: 0 });
       await manager.waitForCompletion(started.sessionId);
       const state = manager.readSearchResults(started.sessionId, 0, 10);
       assert.equal(state.outcome, 'memory_limit');
-      assert(state.totalMatches > 0 && state.totalMatches < 25000);
+      assert(state.totalMatches > 0 && state.totalMatches < 50000);
       assert(manager.sessions.get(started.sessionId).resultBytes <= MAX_SEARCH_RESULT_BYTES);
       assert([...manager.sessions.values()].reduce((sum,s) => sum+s.resultBytes,0) <= MAX_CACHED_SEARCH_BYTES);
       await fs.rm(big);

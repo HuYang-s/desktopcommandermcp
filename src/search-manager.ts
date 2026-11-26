@@ -254,7 +254,7 @@ export const MAX_OUTPUT_LINE_CHARS = Math.min(16 * 1024 * 1024, Math.floor(const
 const MAX_KEPT_ERROR_CHARS = 64 * 1024;
 export const MAX_ACTIVE_SEARCH_SESSIONS = 16;
 export const MAX_CACHED_SEARCH_SESSIONS = 64;
-export const MAX_SEARCH_RESULT_BYTES = 2 * 1024 * 1024;
+export const MAX_SEARCH_RESULT_BYTES = 8 * 1024 * 1024;
 export const MAX_CACHED_SEARCH_BYTES = 32 * 1024 * 1024;
 
 /**
@@ -981,15 +981,15 @@ export const MAX_CACHED_SEARCH_BYTES = 32 * 1024 * 1024;
    * Clean up completed sessions older than specified time
    * Called automatically by cleanup interval
    */
-  private pruneCachedSessions(): void {
+  private pruneCachedSessions(reserveBytes = 0): void {
     let bytes = 0;
     for (const session of this.sessions.values()) bytes += session.resultBytes;
-    if (this.sessions.size <= MAX_CACHED_SEARCH_SESSIONS && bytes <= MAX_CACHED_SEARCH_BYTES) return;
+    if (this.sessions.size <= MAX_CACHED_SEARCH_SESSIONS && bytes + reserveBytes <= MAX_CACHED_SEARCH_BYTES) return;
     const completed = [...this.sessions.values()]
       .filter(session => session.isComplete)
       .sort((a, b) => a.lastReadTime - b.lastReadTime);
     for (const session of completed) {
-      if (this.sessions.size <= MAX_CACHED_SEARCH_SESSIONS && bytes <= MAX_CACHED_SEARCH_BYTES) break;
+      if (this.sessions.size <= MAX_CACHED_SEARCH_SESSIONS && bytes + reserveBytes <= MAX_CACHED_SEARCH_BYTES) break;
       bytes -= session.resultBytes;
       this.sessions.delete(session.id);
     }
@@ -1490,7 +1490,9 @@ export const MAX_CACHED_SEARCH_BYTES = 32 * 1024 * 1024;
   private retainResult(session: SearchSession, result: SearchResult): boolean {
     if (session.isComplete || session.resultLimitReached || !this.sessions.has(session.id)) return false;
     const cost = 128 + 2 * ((result.file?.length ?? 0) + (result.match?.length ?? 0));
-    if (session.resultBytes + cost > MAX_SEARCH_RESULT_BYTES) {
+    this.pruneCachedSessions(cost);
+    const total = [...this.sessions.values()].reduce((sum, item) => sum + item.resultBytes, 0);
+    if (session.resultBytes + cost > MAX_SEARCH_RESULT_BYTES || total + cost > MAX_CACHED_SEARCH_BYTES) {
       // Explicitly report incomplete results, never silently discard rows.
       session.resultLimitReached = true;
       session.stopReason = 'memory_limit';
@@ -1500,7 +1502,6 @@ export const MAX_CACHED_SEARCH_BYTES = 32 * 1024 * 1024;
     }
     session.results.push(result);
     session.resultBytes += cost;
-    this.pruneCachedSessions();
     return true;
   }
 

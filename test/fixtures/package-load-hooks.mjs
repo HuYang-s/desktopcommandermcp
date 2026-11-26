@@ -21,10 +21,21 @@ const FAIL_IMPORTS = process.env.DC_TEST_FAIL_ONLY !== 'require';
 const PACKAGE_URL = FAIL_ONCE && `${pathToFileURL(fs.realpathSync(path.join(process.cwd(), 'node_modules', FAIL_ONCE))).href}/`;
 
 export async function resolve(specifier, context, nextResolve) {
+  const resolved = await nextResolve(specifier, context);
   if (specifier === HELD) {
-    while (!fs.existsSync(RELEASE)) await new Promise((done) => setTimeout(done, 25));
+    // Hold module evaluation, not the loader thread. Node on Windows can
+    // synchronously wait on its loader when an unrelated require() runs.
+    // The real package's import still cannot resolve until release, while
+    // the loader remains free to resolve other modules.
+    const source = [
+      'import fs from "node:fs";',
+      'import { setTimeout as delay } from "node:timers/promises";',
+      'export * from ' + JSON.stringify(resolved.url) + ';',
+      'while (!fs.existsSync(' + JSON.stringify(RELEASE) + ')) await delay(25);',
+    ].join('\n');
+    return { url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true };
   }
-  return nextResolve(specifier, context);
+  return resolved;
 }
 
 export async function load(url, context, nextLoad) {

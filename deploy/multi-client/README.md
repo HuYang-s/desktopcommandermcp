@@ -59,3 +59,31 @@ Web gateway request-completion audit records include an allowlisted method/tool,
 HTTP status, elapsed milliseconds and a transport/RPC outcome classification.
 They exclude tool arguments, file contents, tokens and request IDs. A successful
 RPC is not evidence that an asynchronous job has completed; query its status.
+
+### Full deployed connector acceptance
+
+For an already configured dual-device gateway, `DC_SMOKE_FULL=1` adds
+coverage for every one of the 23 exposed tools when all four capability
+levels are enabled. Set the other documented smoke flags and a synthetic
+PNG fixture on both devices. The runner checks the actual advertised tool
+inventory against successful calls, reassembles binary chunks, validates
+SHA256, tracks and cancels pending synthetic proposals, and revokes its
+temporary grant. It does not approve mutations or take real screenshots.
+Do not run while a real OAuth pairing is in progress; each run registers
+a temporary client, so the bounded registration inventory still applies.
+
+Gemini may report that its per-conversation tool budget is exhausted or
+return a response without any tool call even while the app is linked.
+Check the sanitized gateway completion events before diagnosing server
+failure. A normal new conversation and a small, explicit single-tool
+request can distinguish model behavior from service availability; never
+try to bypass provider account or usage restrictions.
+
+On Windows, stopping the existing WScript-based workspace scheduled task
+may leave its detached Node listener running. For a controlled update,
+check for queued/running jobs first, stop the dedicated task, verify the
+listener PID belongs to the exact configured private-workspace-rpc.mjs
+entry point, then stop only that residual PID if necessary. Back up the
+changed runtime file, restart the dedicated task and confirm its listener,
+then use an authenticated read-only tool to verify service recovery.
+Never terminate unrelated Node or tunnel processes.

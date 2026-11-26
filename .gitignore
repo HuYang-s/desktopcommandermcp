@@ -80,6 +80,7 @@ test-results/
 
 # Private manager runtime and build outputs (never publish live credentials)
 /desktop-commander-manager/node_modules/
+/desktop-commander-manager/node_modules
 /desktop-commander-manager/dist/
 /desktop-commander-manager/src-tauri/*.local.json
 /desktop-commander-manager/src-tauri/*.local.yaml

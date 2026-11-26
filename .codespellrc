@@ -1,6 +1,6 @@
 [codespell]
 # Ref: https://github.com/codespell-project/codespell#using-a-config-file
-skip = .git*,*.svg,package-lock.json,*.css,.codespellrc
+skip = .git*,*.svg,package-lock.json,desktop-commander-manager/package-lock.json,*.css,.codespellrc
 check-hidden = true
 # Tauri defines this exact Rust enum variant; it is not prose.
 ignore-regex = tauri::tray::TrayIconEvent::DoubleClick

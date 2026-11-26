@@ -11,7 +11,7 @@ import fs from 'fs/promises';
 import { configManager } from '../../dist/config-manager.js';
 import { usageTracker } from '../../dist/utils/usageTracker.js';
 import { exitProcess } from '../../dist/utils/exit-process.js';
-import { createStalledReadTarget } from '../helpers/stalled-read.js';
+import { createStalledReadTargets } from '../helpers/stalled-read.js';
 
 const T0 = Date.now();
 const log = (m) => console.log(`[${Date.now() - T0}ms] ${m}`);
@@ -22,7 +22,7 @@ const GUARD_MS = 30_000;
 // Time for the stalled reads to reach their blocking call and hold their
 // threads; on a loaded machine 200ms could fire first and let the save through
 const HEAD_START_MS = 1000;
-const stalled = await createStalledReadTarget('dc-gate');
+const stalled = await createStalledReadTargets(BLOCKERS, 'dc-gate');
 
 // Warm the config so init()'s own disk read is already done and cached.
 await configManager.getConfig();
@@ -30,9 +30,12 @@ log(`config warmed; pool=${process.env.UV_THREADPOOL_SIZE || 4}, blockers=${BLOC
 
 // Simulate DC read_file/edit_block calls stuck on a stalled cloud mount:
 // each holds a threadpool thread until the (never-arriving) read returns.
-for (let i = 0; i < BLOCKERS; i++) {
-  fs.readFile(stalled.path).catch((e) => log(`stalled read ${i} errored: ${e.code}`));
-}
+const reads = stalled.paths.map((target, i) => fs.readFile(target).catch((e) => {
+  log(`stalled read ${i} errored: ${e.code}`);
+  throw e;
+}));
+// Attach rejection handlers immediately; inspect the outcomes after teardown.
+const drained = Promise.allSettled(reads);
 
 // Now the exact thing the dispatcher awaits for EVERY successful tool call,
 // including list_processes:
@@ -51,5 +54,8 @@ setTimeout(async () => {
   clearTimeout(guard);
   log(`trackSuccess completed in ${Date.now() - t}ms (NOT gated)`);
   stalled.close();
-  exitProcess(0);
+  const outcomes = await drained;
+  const failed = outcomes.filter(x => x.status === 'rejected');
+  log(`released ${outcomes.length - failed.length}/${outcomes.length} stalled reads`);
+  exitProcess(failed.length ? 1 : 0);
 }, HEAD_START_MS);

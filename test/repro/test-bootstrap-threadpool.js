@@ -9,7 +9,7 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { exitProcess } from '../../dist/utils/exit-process.js';
-import { createStalledReadTarget } from '../helpers/stalled-read.js';
+import { createStalledReadTargets } from '../helpers/stalled-read.js';
 
 const T0 = Date.now();
 const log = (m) => console.log(`[${Date.now() - T0}ms] ${m}`);
@@ -19,10 +19,10 @@ const GUARD_MS = 30_000;
 // Time for the 4 stalled reads to reach their blocking call and hold their
 // threads; on a loaded machine 150ms could fire first and let the write through
 const HEAD_START_MS = 1000;
-const stalled = await createStalledReadTarget('dc-boot');
+const stalled = await createStalledReadTargets(4, 'dc-boot');
 log(`UV_THREADPOOL_SIZE after bootstrap = ${process.env.UV_THREADPOOL_SIZE}`);
 
-for (let i = 0; i < 4; i++) fs.readFile(stalled.path).catch(() => {});
+for (let i = 0; i < 4; i++) fs.readFile(stalled.paths[i]).catch(() => {});
 setTimeout(async () => {
   const t = Date.now();
   let blocked = false;

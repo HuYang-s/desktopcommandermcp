@@ -10,7 +10,7 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { exitProcess } from '../../dist/utils/exit-process.js';
-import { createStalledReadTarget } from '../helpers/stalled-read.js';
+import { createStalledReadTargets } from '../helpers/stalled-read.js';
 
 const POOL = Number(process.env.UV_THREADPOOL_SIZE || 4);
 const BLOCKERS = Number(process.env.BLOCKERS || POOL);
@@ -19,13 +19,13 @@ const probe = path.join(os.tmpdir(), `dc-probe-${Date.now()}.json`);
 function log(m) { console.log(`[${Date.now() - T0}ms] ${m}`); }
 const T0 = Date.now();
 
-const stalled = await createStalledReadTarget('dc-fifo');
-log(`pool=${POOL}, blockers=${BLOCKERS}, stalled target=${stalled.path}`);
+const stalled = await createStalledReadTargets(BLOCKERS, 'dc-fifo');
+log(`pool=${POOL}, blockers=${BLOCKERS}, stalled targets=${stalled.paths.length}`);
 
 // Occupy BLOCKERS threads with reads that never resolve (nobody writes to the
 // target) -- exactly like a cloud read that never returns.
 for (let i = 0; i < BLOCKERS; i++) {
-  fs.readFile(stalled.path).then(() => log(`stalled read ${i} resolved (unexpected)`))
+  fs.readFile(stalled.paths[i]).then(() => log(`stalled read ${i} resolved (unexpected)`))
                           .catch((e) => log(`stalled read ${i} errored: ${e.code}`));
 }
 

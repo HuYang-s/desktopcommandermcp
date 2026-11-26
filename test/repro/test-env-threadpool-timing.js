@@ -17,7 +17,7 @@ import os from 'os';
 import path from 'path';
 import { exitProcess } from '../../dist/utils/exit-process.js';
 import { processEnvReachesThreadpool } from '../../dist/utils/threadpool-size.js';
-import { createStalledReadTarget } from '../helpers/stalled-read.js';
+import { createStalledReadTargets } from '../helpers/stalled-read.js';
 
 const T0 = Date.now();
 const log = (m) => console.log(`[${Date.now() - T0}ms] ${m}`);
@@ -34,10 +34,10 @@ if (setAtStart) {
 } else {
   const reaches = processEnvReachesThreadpool();
   log(`libuv ${process.versions.uv} on ${process.platform}: processEnvReachesThreadpool() = ${reaches}`);
-  const stalled = await createStalledReadTarget('dc-envtest');  // no threadpool use
+  const stalled = await createStalledReadTargets(4, 'dc-envtest');  // no threadpool use
   log(`set UV_THREADPOOL_SIZE=8 in-process; firing 4 stalled-read blockers`);
 
-  for (let i = 0; i < 4; i++) fs.readFile(stalled.path).catch(() => {});
+  for (let i = 0; i < 4; i++) fs.readFile(stalled.paths[i]).catch(() => {});
   setTimeout(async () => {
     const t = Date.now();
     let blocked = false;

@@ -14,6 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
+const { PLATFORMS } = require('./download-all-ripgrep.cjs');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const BUNDLE_DIR = path.join(PROJECT_ROOT, 'mcpb-bundle');
@@ -117,7 +118,8 @@ const bundlePackageJson = {
     author: manifest.author,
     license: manifest.license,
     repository: manifest.repository,
-    dependencies: packageJson.dependencies // Use dependencies directly from package.json
+    dependencies: packageJson.dependencies,
+    ...(packageJson.overrides ? { overrides: packageJson.overrides } : {})
 };
 
 fs.writeFileSync(
@@ -129,7 +131,12 @@ fs.writeFileSync(
 console.log('📦 Installing production dependencies in bundle...');
 try {
     // --install-links: file: dependencies as real files in the bundle, not links
-    execSync('npm install --omit=dev --production --install-links', { cwd: BUNDLE_DIR, stdio: 'inherit' });
+    const lock = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'package-lock.json'), 'utf8'));
+    lock.name = bundlePackageJson.name;
+    lock.version = bundlePackageJson.version;
+    lock.packages[''] = { name: bundlePackageJson.name, version: bundlePackageJson.version, dependencies: bundlePackageJson.dependencies };
+    fs.writeFileSync(path.join(BUNDLE_DIR, 'package-lock.json'), JSON.stringify(lock, null, 2));
+    execSync('npm ci --omit=dev --install-links', { cwd: BUNDLE_DIR, stdio: 'inherit' });
     console.log('✅ Dependencies installed');
 } catch (error) {
     console.error('❌ Failed to install dependencies:', error.message);
@@ -162,10 +169,17 @@ try {
             fs.chmodSync(dest, 0o755);
         }
     });
+    for (const { name } of PLATFORMS) {
+        const binary = path.join(ripgrepBinDest, `rg-${name}${name.includes('windows') ? '.exe' : ''}`);
+        if (!fs.existsSync(binary) || fs.statSync(binary).size === 0) throw new Error(`Missing required bundle binary: ${name}`);
+    }
     console.log(`✅ Copied ${binaries.length} ripgrep binaries`);
     
     // Replace index.js with our wrapper
     fs.copyFileSync(ripgrepWrapperSrc, ripgrepIndexDest);
+    // The locked ripgrep may predate its ESM package migration. Scope the
+    // replacement wrapper to ESM without changing the rest of that package.
+    fs.writeFileSync(path.join(path.dirname(ripgrepIndexDest), 'package.json'), JSON.stringify({ type: 'module' }));
     console.log('✅ Installed ripgrep runtime wrapper');
 } catch (error) {
     console.error('❌ Failed to setup ripgrep:', error.message);

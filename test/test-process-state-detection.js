@@ -26,7 +26,7 @@ import path from 'path';
 import { performance } from 'perf_hooks';
 import { fileURLToPath } from 'url';
 import { startProcess, interactWithProcess, readProcessOutput, forceTerminate } from '../dist/tools/improved-process-tools.js';
-import { terminalManager } from '../dist/terminal-manager.js';
+import { terminalManager, MAX_BUFFERED_OUTPUT_LINES } from '../dist/terminal-manager.js';
 import { runIfMain } from './helpers/run-if-main.js';
 
 const FAKE_REPL = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'stderr-prompt-repl.js');
@@ -42,7 +42,7 @@ const PROMPT_DETECTED_WITHIN_MS = 15000;
 // Deadline of a wait that ends as soon as what it waits for comes
 const EVENT_DEADLINE_MS = 30000;
 
-// read_process_output on a session holding ~33MB of short lines: joining and
+// read_process_output on a session receiving ~33MB of short lines (retention is capped): joining and
 // scanning all of it took ~230ms per call; the tail check takes well under 1ms.
 // The limit is a share of what joining that buffer takes here, now, so a
 // loaded machine slows both; the old check, a join and more, took longer.
@@ -154,16 +154,18 @@ async function testReadStateCheckCost() {
   console.log(`\n--- read_process_output's state check on a session holding ${BIG_SESSION_LINES} lines ---`);
   const pid = await startFakeRepl('python');
   try {
-    const expectedLines = terminalManager.getOutputLineCount(pid) + BIG_SESSION_LINES;
+    const expectedLines = terminalManager.captureOutputSnapshot(pid).lineCount + BIG_SESSION_LINES;
     await interactWithProcess({ pid, input: `lines ${BIG_SESSION_LINES} 10`, wait_for_prompt: false });
     // Wait on the raw buffer, not on detection: all lines in, the prompt last
     const lastLine = () => terminalManager.readOutputPaginated(pid, -1, 1).lines[0];
     const deadline = Date.now() + 60000;
-    while ((terminalManager.getOutputLineCount(pid) < expectedLines || lastLine() !== '>>> ') && Date.now() < deadline) {
+    while ((terminalManager.captureOutputSnapshot(pid).lineCount < expectedLines || lastLine() !== '>>> ') && Date.now() < deadline) {
       await sleep(100);
     }
-    assert.strictEqual(terminalManager.getOutputLineCount(pid), expectedLines, 'all lines should have arrived');
+    assert.strictEqual(terminalManager.captureOutputSnapshot(pid).lineCount, expectedLines, 'all lines should have arrived');
     assert.strictEqual(lastLine(), '>>> ', 'the prompt should have arrived after them');
+    assert.ok(terminalManager.getOutputLineCount(pid) <= MAX_BUFFERED_OUTPUT_LINES, 'retained output must respect the memory cap');
+    assert.ok(terminalManager.getSession(pid).evictedLines > 0, 'large stream must exercise eviction');
 
     // What the old check's join of the whole buffer alone takes here and now
     const joins = [];
@@ -198,13 +200,13 @@ async function testReadStateCheckCost() {
 async function streamIntakeUtilization() {
   const pid = await startFakeRepl('python');
   try {
-    const expectedLines = terminalManager.getOutputLineCount(pid) + STREAM_LINES;
+    const expectedLines = terminalManager.captureOutputSnapshot(pid).lineCount + STREAM_LINES;
     const eluBefore = performance.eventLoopUtilization();
     await interactWithProcess({ pid, input: `stream ${STREAM_LINES} 10 ${STREAM_MS}`, wait_for_prompt: false });
     // Wait on the raw buffer, not on detection: all lines in, the prompt last
     const lastLine = () => terminalManager.readOutputPaginated(pid, -1, 1).lines[0];
     const deadline = Date.now() + 60000;
-    while ((terminalManager.getOutputLineCount(pid) < expectedLines || lastLine() !== '>>> ') && Date.now() < deadline) {
+    while ((terminalManager.captureOutputSnapshot(pid).lineCount < expectedLines || lastLine() !== '>>> ') && Date.now() < deadline) {
       await sleep(100);
     }
     const elu = performance.eventLoopUtilization(eluBefore);

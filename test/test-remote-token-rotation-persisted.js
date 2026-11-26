@@ -35,8 +35,10 @@
  *   npm run build && node test/test-remote-token-rotation-persisted.js
  */
 import assert from 'node:assert';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
+import fs from 'node:fs/promises';
+import { mock } from 'node:test';
 import path from 'node:path';
 import { MCPDevice } from '../dist/remote-device/device.js';
 import { exitProcess } from '../dist/utils/exit-process.js';
@@ -241,16 +243,27 @@ await test('a slow save cannot overwrite a newer one', async (configPath) => {
 });
 
 await test('a write that cannot complete leaves the previous config intact', async (configPath) => {
-    const { client } = await makeDevice(configPath);
+    const { device, client } = await makeDevice(configPath);
 
-    // Block the temporary file the save commits through, so the write fails
-    // after the previous config is already on disk. This pins the mechanism:
-    // without a temp file there is nothing to block, the save overwrites the
-    // live config directly, and an interruption would leave it truncated.
-    mkdirSync(`${configPath}.${process.pid}.tmp`);
-
-    client.rotate('access-2', 'refresh-2');
-    await sleep(300);
+    // Atomic writes now use a random UUID, so inject a real ENOSPC-like failure
+    // after the exclusive temp file is opened rather than guessing its name.
+    const originalOpen = fs.open;
+    let injected = 0;
+    const openMock = mock.method(fs, 'open', async (filename, flags, ...args) => {
+        const handle = await originalOpen(filename, flags, ...args);
+        if (flags === 'wx' && String(filename).startsWith(configPath + '.') && String(filename).endsWith('.tmp')) {
+            injected++;
+            handle.writeFile = async () => { throw Object.assign(new Error('injected disk full'), { code: 'ENOSPC' }); };
+        }
+        return handle;
+    });
+    try {
+        client.rotate('access-2', 'refresh-2');
+        await device.configWriteChain;
+        assert.equal(injected, 1, 'fault must reach the actual atomic write');
+    } finally {
+        openMock.mock.restore();
+    }
 
     const config = readPersisted(configPath); // must still parse
     assert.strictEqual(

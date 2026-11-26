@@ -10,11 +10,7 @@
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
-const { promisify } = require('util');
-const yauzl = require('yauzl');
-const { pipeline } = require('stream');
-
-const streamPipeline = promisify(pipeline);
+const { execFileSync } = require('child_process');
 
 // Ripgrep versions from @vscode/ripgrep
 const VERSION = 'v13.0.0-10';
@@ -88,35 +84,18 @@ async function downloadFile(url, dest) {
 }
 
 async function extractZip(zipPath, outputDir, targetBinary) {
-  return new Promise((resolve, reject) => {
-    yauzl.open(zipPath, { lazyEntries: true }, (err, zipfile) => {
-      if (err) return reject(err);
-
-      zipfile.readEntry();
-      zipfile.on('entry', (entry) => {
-        if (entry.fileName.endsWith('rg.exe')) {
-          zipfile.openReadStream(entry, (err, readStream) => {
-            if (err) return reject(err);
-
-            const outputPath = path.join(outputDir, targetBinary);
-            const writeStream = fs.createWriteStream(outputPath);
-            
-            readStream.pipe(writeStream);
-            writeStream.on('close', () => {
-              zipfile.close();
-              resolve();
-            });
-            writeStream.on('error', reject);
-          });
-        } else {
-          zipfile.readEntry();
-        }
-      });
-
-      zipfile.on('end', resolve);
-      zipfile.on('error', reject);
-    });
-  });
+  // Read only the executable, never extract arbitrary archive paths. Windows
+  // ships bsdtar; macOS/Linux runners provide unzip. Synchronous extraction
+  // also avoids an unresolved stream promise letting Node exit successfully
+  // after writing a partial executable.
+  const windows = process.platform === 'win32';
+  const program = windows ? 'tar.exe' : 'unzip';
+  const entries = execFileSync(program, windows ? ['-tf', zipPath] : ['-Z1', zipPath], { encoding: 'utf8' }).split(/\r?\n/);
+  const entry = entries.find(name => path.posix.basename(name) === 'rg.exe');
+  if (!entry) throw new Error('rg.exe missing from ZIP archive');
+  const binary = execFileSync(program, windows ? ['-xOf', zipPath, entry] : ['-p', zipPath, entry], { maxBuffer: 64 * 1024 * 1024 });
+  if (binary.length < 2 || binary[0] !== 0x4d || binary[1] !== 0x5a) throw new Error('Invalid Windows executable');
+  fs.writeFileSync(path.join(outputDir, targetBinary), binary);
 }
 
 async function extractTarGz(tarPath, outputDir, targetBinary) {
@@ -132,7 +111,7 @@ async function extractTarGz(tarPath, outputDir, targetBinary) {
       
       // Find the rg binary
       const files = fs.readdirSync(tempExtractDir, { recursive: true });
-      const rgFile = files.find(f => f.endsWith('/rg') || f === 'rg');
+      const rgFile = files.find(f => path.basename(f) === 'rg');
       
       if (rgFile) {
         const sourcePath = path.join(tempExtractDir, rgFile);
@@ -141,6 +120,7 @@ async function extractTarGz(tarPath, outputDir, targetBinary) {
         fs.chmodSync(destPath, 0o755);
       }
       
+      if (!rgFile) throw new Error('ripgrep executable missing from archive');
       // Cleanup
       fs.rmSync(tempExtractDir, { recursive: true, force: true });
       resolve();
@@ -162,7 +142,7 @@ async function downloadAndExtractPlatform(platform) {
   const outputPath = path.join(OUTPUT_DIR, binaryName);
   
   // Skip if binary already exists
-  if (fs.existsSync(outputPath)) {
+  if (fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0 && !isWindows) {
     console.log(`  ✓ ${name} (cached)`);
     return;
   }
@@ -186,11 +166,13 @@ async function downloadAndExtractPlatform(platform) {
         await extractTarGz(tempFile, OUTPUT_DIR, binaryName);
       }
 
+      if (!fs.existsSync(outputPath) || fs.statSync(outputPath).size === 0) throw new Error('ripgrep executable missing or empty');
       console.log(`  ✓ ${name}`);
       return;
     } catch (error) {
       lastError = error;
       fs.rmSync(tempFile, { force: true });
+      fs.rmSync(outputPath, { force: true });
       if (attempt === MAX_ATTEMPTS) break;
       const delayMs = RETRY_BASE_MS * attempt;
       console.warn(`  ⚠ ${name} attempt ${attempt}/${MAX_ATTEMPTS} failed (${error.message}) — retrying in ${delayMs / 1000}s`);
@@ -213,6 +195,10 @@ async function main() {
     await downloadAndExtractPlatform(platform);
   }
   
+  for (const { name } of PLATFORMS) {
+    const binary = path.join(OUTPUT_DIR, `rg-${name}${name.includes('windows') ? '.exe' : ''}`);
+    if (!fs.existsSync(binary) || fs.statSync(binary).size === 0) throw new Error(`Missing ripgrep binary: ${name}`);
+  }
   console.log('\n✅ All ripgrep binaries downloaded successfully!');
   console.log(`📁 Binaries location: ${OUTPUT_DIR}`);
   console.log('\nFiles created:');

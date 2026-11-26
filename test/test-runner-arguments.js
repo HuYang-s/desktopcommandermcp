@@ -15,8 +15,12 @@ const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 export default async function runTests() {
   // A fast repro (well under a second), named by its path from the repository root
   const script = path.join('test', 'repro', 'test-env-threadpool-timing.js');
+  // This repro intentionally measures libuv's default starting pool.
+  const env = { ...process.env };
+  delete env.UV_THREADPOOL_SIZE;
   const result = spawnSync(process.execPath, [path.join('test', 'repro', 'run-repro.js'), script], {
     cwd: PROJECT_ROOT,
+    env,
     encoding: 'utf8',
     timeout: 120_000,
   });

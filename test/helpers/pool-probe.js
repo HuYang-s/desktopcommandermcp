@@ -14,7 +14,7 @@
  */
 import fs from 'fs';
 import fsp from 'fs/promises';
-import { createStalledReadTarget } from './stalled-read.js';
+import { createStalledReadTargets } from './stalled-read.js';
 
 const TRIGGER = process.env.DC_TEST_POOL_PROBE;
 const STALLED_READS = Number(process.env.DC_TEST_POOL_STALLED);
@@ -26,10 +26,10 @@ const READ_GAP_MS = 50;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function probe() {
-  const stalled = await createStalledReadTarget('dc-pool-probe');
+  const stalled = await createStalledReadTargets(STALLED_READS, 'dc-pool-probe');
   let failedReads = 0;
   for (let i = 0; i < STALLED_READS; i++) {
-    fsp.readFile(stalled.path).catch(() => { failedReads++; });
+    fsp.readFile(stalled.paths[i]).catch(() => { failedReads++; });
     await sleep(READ_GAP_MS);
   }
   // Gives the last read time to take its thread

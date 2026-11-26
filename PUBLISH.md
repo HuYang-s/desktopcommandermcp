@@ -193,7 +193,7 @@ Version consistency is checked at release time by `scripts/validate-release-vers
 
 After building the MCPB, CI runs `node scripts/audit-release-bundle.cjs` against the actual production dependency tree staged in `mcpb-bundle`. High and critical production advisories block publishing; moderate and low advisories are reported for follow-up. Run `npm run build:mcpb` before `node scripts/audit-release-bundle.cjs` locally. Do not use `npm audit fix --force` to bypass a release gate; major dependency changes need compatibility tests.
 
-**Current 0.3.4 local audit finding:** the built bundle reports 1 high and 4 moderate advisories after updating `node-forge` from 1.4.0 to the patched 1.4.4. The remaining high finding affects `zod@3.25.76`; Zod v3 is also required by the current MCP SDK, so upgrading it to Zod v4.6.7 needs a compatibility review rather than a forced override. Moderate findings include `exceljs`/`uuid` and `glob`/`minimatch`. This version is not release-ready until the high finding is resolved or explicitly accepted by the upstream maintainers.
+The release bundle installs its production dependencies from the reviewed root lockfile, including dependency overrides. The root npm production audit and staged MCPB audit are separate checks. Zod 4 is supported by the MCP SDK; the native input JSON Schema converter replaces the v3-specific conversion library. Keep the audit gate enabled and re-run it after every dependency change.
 
 ## Registry information
 

@@ -6,7 +6,7 @@
  *   be there, and the dependency bundled (bundleDependencies), or a user's
  *   install links it to a folder that doesn't exist;
  * - the MCPB bundle (scripts/build-mcpb.cjs) copies a fixed list of files and
- *   runs npm install in the bundle: the folder has to be on that list, and
+ *   runs npm ci in the bundle: the folder has to be on that list, and
  *   installed with --install-links so the bundle holds real files, not a link.
  *
  * Reads package.json and build-mcpb.cjs only: no build, no network.
@@ -37,8 +37,8 @@ async function runTests() {
   const copyList = build.match(/const filesToCopy = \[([\s\S]*?)\];/);
   assert.ok(copyList, 'scripts/build-mcpb.cjs has no filesToCopy list');
   const copied = [...copyList[1].matchAll(/['"]([^'"]+)['"]/g)].map((match) => folder(match[1]));
-  const install = build.match(/execSync\(\s*['"`](npm install[^'"`]*)['"`]/);
-  assert.ok(install, 'scripts/build-mcpb.cjs has no npm install for the bundle');
+  const install = build.match(/execSync\(\s*['"`](npm (?:ci|install)[^'"`]*)['"`]/);
+  assert.ok(install, 'scripts/build-mcpb.cjs has no npm ci/install for the bundle');
 
   const missing = [];
   for (const { name, dir } of local) {

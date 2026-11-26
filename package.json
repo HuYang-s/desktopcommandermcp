@@ -113,7 +113,7 @@
     "exceljs": "^4.4.0",
     "express": "5.2.1",
     "fastest-levenshtein": "^1.0.16",
-    "glob": "^10.3.10",
+    "glob": "14.0.6",
     "highlight.js": "^11.11.1",
     "isbinaryfile": "^5.0.4",
     "markdown-it": "^14.1.0",
@@ -132,8 +132,7 @@
     "unbash": "6.0.1",
     "unified": "^11.0.5",
     "unpdf": "~1.8.1",
-    "zod": "^3.24.1",
-    "zod-to-json-schema": "^3.23.5"
+    "zod": "4.6.7"
   },
   "optionalDependencies": {
     "caffeinate": "^1.0.1"

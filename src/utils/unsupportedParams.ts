@@ -22,6 +22,13 @@
 function getObjectShape(schema: any): Record<string, unknown> | null {
   let current = schema;
   for (let i = 0; current && current._def && i < 10; i++) {
+    // Zod 4 objects (including refinements) expose their shape directly.
+    // Keep the v3 fallback for callers providing an older schema.
+    if (current._def.type === 'object' && current.shape) return current.shape;
+    if (['optional', 'nullable', 'default', 'prefault', 'readonly', 'catch'].includes(current._def.type)) {
+      current = current._def.innerType;
+      continue;
+    }
     const typeName = current._def.typeName;
     if (typeName === 'ZodObject') {
       const shape = typeof current.shape === 'function' ? current.shape() : current.shape;

@@ -95,5 +95,6 @@ test('release guide and workflow clearly restrict official publishing to upstrea
     assert.ok(workflow.includes('Official npm and MCP Registry publishing is disabled for forks.'));
     assert.ok(workflow.includes('Manual releases must be dispatched from main'));
     assert.ok(workflow.includes('node scripts/audit-release-bundle.cjs'));
-    assert.ok(guide.includes('1 high and 4 moderate advisories'));
+    assert.ok(guide.includes('reviewed root lockfile'));
+    assert.ok(guide.includes('Zod 4'));
 });

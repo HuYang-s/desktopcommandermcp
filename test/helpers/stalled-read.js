@@ -21,17 +21,20 @@ export async function createStalledReadTarget(name = 'dc-stall') {
     const fifo = path.join(fs.realpathSync.native(os.tmpdir()), id);
     // A child process, so it doesn't use the threadpool; no shell, so the path reaches it as written
     execFileSync('mkfifo', [fifo]);
+    // Hold a writer open BEFORE readers start, so they block in read(), not
+    // in an open() that races a transient writer at cleanup on Darwin.
+    const writer = fs.openSync(fifo, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+    let closed = false;
     return {
       path: fifo,
       close: () => {
-        // Readers blocked in open() hold threadpool threads, and Node waits for
-        // those threads on exit: open the write end once so they get EOF
+        if (closed) return;
+        closed = true;
         try {
-          fs.closeSync(fs.openSync(fifo, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK));
-        } catch (error) {
-          if (error.code !== 'ENXIO') throw error; // ENXIO: no reader is waiting
+          fs.rmSync(fifo, { force: true });
+        } finally {
+          fs.closeSync(writer);
         }
-        fs.rmSync(fifo, { force: true });
       },
     };
   }
@@ -53,6 +56,30 @@ export async function createStalledReadTarget(name = 'dc-stall') {
     close: () => {
       for (const socket of sockets) socket.destroy();
       server.close();
+    },
+  };
+}
+
+/** One reader per FIFO/pipe: Darwin may leave concurrent reads on a shared
+ * FIFO blocked after the last writer closes; Windows also limits pending pipe
+ * instances. Independent targets preserve real threadpool pressure and release
+ * each blocked syscall on teardown. */
+export async function createStalledReadTargets(count, name = 'dc-stall') {
+  if (!Number.isSafeInteger(count) || count < 1) throw new Error('invalid stalled read count');
+  const targets = [];
+  try {
+    for (let i = 0; i < count; i++) targets.push(await createStalledReadTarget(`${name}-${i}`));
+  } catch (error) {
+    for (const target of targets) target.close();
+    throw error;
+  }
+  let closed = false;
+  return {
+    paths: targets.map(target => target.path),
+    close() {
+      if (closed) return;
+      closed = true;
+      for (const target of targets) target.close();
     },
   };
 }

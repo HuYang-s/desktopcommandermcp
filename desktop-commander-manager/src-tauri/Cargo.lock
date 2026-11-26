@@ -609,6 +609,8 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "uuid",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.59.0",
  "zeroize",
 ]

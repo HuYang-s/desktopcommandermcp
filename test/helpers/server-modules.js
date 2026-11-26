@@ -79,7 +79,7 @@ function seedChromeCache() {
  *
  * It writes to Desktop Commander's folder in the home, so it runs only in a test home.
  */
-export async function startServerRecordingModules({ holdPackage, failPackageOnce, failOnly } = {}) {
+export async function startServerRecordingModules({ holdPackage, failPackageOnce, failOnly, warmup = true } = {}) {
   if (!isTestHome()) {
     throw new Error('startServerRecordingModules writes to the home: run it through the test or repro runner');
   }
@@ -99,6 +99,7 @@ export async function startServerRecordingModules({ holdPackage, failPackageOnce
     env: {
       ...process.env,
       DC_TEST_MODULE_LOG: logFile,
+      DC_PRELOAD_FILE_SUPPORT: warmup ? "1" : "0",
       ...(holdPackage ? { DC_TEST_HOLD_PACKAGE: holdPackage, DC_TEST_HOLD_RELEASE: releaseFile } : {}),
       ...(failPackageOnce ? { DC_TEST_FAIL_PACKAGE_ONCE: failPackageOnce, DC_TEST_FAILED_MARKER: failedMarker, DC_TEST_FAIL_ONLY: failOnly ?? '' } : {}),
     },

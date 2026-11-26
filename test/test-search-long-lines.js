@@ -8,18 +8,17 @@
  * - A line too long to process must be skipped, and the answer must say so:
  *   the server assembles each line of ripgrep's output in memory, and past
  *   V8's longest string (2^29 - 24 characters in Node 24) that throws and the
- *   server exits. Only lines over half of that are skipped.
+ *   server exits. Lines over the explicit memory budget are skipped.
  *   test/repro/test-search-memory.js shows the time and memory behind both.
  */
 
 import assert from 'assert';
-import { constants } from 'buffer';
 import fs from 'fs';
 import path from 'path';
 import v8 from 'v8';
 import vm from 'vm';
 import { handleGetMoreSearchResults, handleStopSearch } from '../dist/handlers/search-handlers.js';
-import { searchManager } from '../dist/search-manager.js';
+import { searchManager, MAX_OUTPUT_LINE_CHARS } from '../dist/search-manager.js';
 import { configManager } from '../dist/config-manager.js';
 import { startSearchAndWait } from './helpers/search.js';
 import { connectToServer, readSearchAnswer, closeClient } from './helpers/mcp-client.js';
@@ -33,10 +32,9 @@ const MB = 1024 * 1024;
 /** An answer shows this many characters of each result (handlers/search-answers.ts) */
 const SHOWN_CHARS = 100;
 /**
- * Longer than the longest line of ripgrep output the server assembles: half of
- * V8's longest string (256 MB in Node 24)
+ * Longer than the explicit per-line memory budget of ripgrep output.
  */
-const TOO_LONG_LINE_BYTES = Math.floor(constants.MAX_STRING_LENGTH / 2) + MB;
+const TOO_LONG_LINE_BYTES = MAX_OUTPUT_LINE_CHARS + MB;
 /** Time a search through that line gets: ~2 s when it is skipped, minutes when it is assembled whole */
 const SEARCH_LIMIT_MS = 30_000;
 
@@ -144,7 +142,7 @@ async function testTooLongLineIsSkipped(dir) {
 export default async function runTests() {
   const cases = [
     ['a session keeps only what its answers show of a 1 MB line', testSessionKeepsWhatAnswersShow],
-    [`a line over half of V8's longest string is skipped and the answer names its file`, testTooLongLineIsSkipped],
+    [`a line over the memory budget is skipped and the answer names its file`, testTooLongLineIsSkipped],
   ];
   const originalConfig = await configManager.getConfig();
   const failures = [];

@@ -15,7 +15,6 @@ import { runUninstall } from './npm-scripts/uninstall.js';
 import { capture } from './utils/capture.js';
 import { logToStderr, logger, type LogLevel } from './utils/logger.js';
 import { exitProcess } from './utils/exit-process.js';
-import { runRemote } from './npm-scripts/remote.js';
 import { ensureChromeAvailable } from './tools/pdf/markdown.js';
 import { preloadFileSupport } from './utils/files/index.js';
 
@@ -41,6 +40,7 @@ async function runServer() {
 
     // Check if first argument is "remote"
     if (process.argv[2] === 'remote') {
+      const { runRemote } = await import('./npm-scripts/remote.js');
       await runRemote();
       return;
     }
@@ -171,12 +171,13 @@ async function runServer() {
       transport.sendLog('info', 'Server connected successfully');
       transport.sendLog('info', 'MCP fully initialized, all startup messages sent');
 
-      // Preemptively check/download Chrome for PDF generation (runs in background)
-      if (!offlineStartup) ensureChromeAvailable();
-
-      // Load the Excel, DOCX and PDF packages, one at a time, now that initialize
-      // has been answered; until then the calls that need them answer at once
-      preloadFileSupport();
+      // Keep terminal and plain-file workers lean. Office/PDF tools already
+      // initiate their own non-blocking package loads. Opt in to the previous
+      // eager warm-up for dedicated document-heavy deployments.
+      if (process.env.DC_PRELOAD_FILE_SUPPORT === '1') {
+        if (!offlineStartup) ensureChromeAvailable();
+        preloadFileSupport();
+      }
     };
 
     if (managedShutdown) {

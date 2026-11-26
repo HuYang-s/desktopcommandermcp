@@ -756,8 +756,11 @@ export interface MultiFileResult {
  * is then not read (utils/files/factory.ts).
  */
 export async function readMultipleFiles(paths: string[], stillLoadingError?: (filePath: string) => string | undefined): Promise<MultiFileResult[]> {
-    return Promise.all(
-        paths.map(async (filePath: string) => {
+    // Do not start hundreds of heavyweight PDF/Excel decodes at once.
+    // Preserve input order while limiting in-flight reads.
+    const results: MultiFileResult[] = new Array(paths.length);
+    let next = 0;
+    const readOne = async (filePath: string): Promise<MultiFileResult> => {
             const stillLoading = stillLoadingError?.(filePath);
             if (stillLoading) {
                 return { path: filePath, error: stillLoading };
@@ -797,8 +800,14 @@ export async function readMultipleFiles(paths: string[], stillLoadingError?: (fi
                     error: errorMessage
                 };
             }
-        }),
-    );
+    };
+    await Promise.all(Array.from({ length: Math.min(3, paths.length) }, async () => {
+        while (next < paths.length) {
+            const index = next++;
+            results[index] = await readOne(paths[index]);
+        }
+    }));
+    return results;
 }
 
 export async function createDirectory(dirPath: string): Promise<void> {

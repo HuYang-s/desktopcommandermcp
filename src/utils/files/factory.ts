@@ -133,7 +133,7 @@ export function isImageFile(path: string): boolean {
 export type FileAction = 'read' | 'write' | 'edit';
 
 /**
- * Right after initialize (#777): the packages Excel, DOCX and PDF files need,
+ * Optional warm-up after initialize: the packages Excel, DOCX and PDF files need,
  * loaded in the background one at a time, smaller first, so each pause of the
  * main thread is one package.
  */
@@ -176,7 +176,7 @@ export function stillLoadingError(
     const { error, needsRestart, support } = pending;
     if (!needsRestart) void pending.preload();
     if (!error) {
-        return `Can't ${action} ${file} yet: Desktop Commander is still loading its ${support} (it starts right after launch). Try again in a few seconds.`;
+        return `Can't ${action} ${file} yet: Desktop Commander is still loading its ${support} (loading starts on demand). Try again in a few seconds.`;
     }
     return needsRestart
         ? `Can't ${action} ${file}: Desktop Commander couldn't load its ${support} (${error}). Restart Desktop Commander to load it again.`

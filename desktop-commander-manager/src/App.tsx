@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   Activity,
   AlertCircle,
@@ -85,6 +86,7 @@ function App() {
   const [settingsDraft, setSettingsDraft] = useState<Settings | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState("");
   const [page, setPage] = useState<Page>("dashboard");
+  const [windowVisible, setWindowVisible] = useState(!document.hidden);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -103,6 +105,17 @@ function App() {
   const [diagnostic, setDiagnostic] = useState<Record<string, unknown> | null>(null);
   const [logLines, setLogLines] = useState<string[]>([]);
   const [logQuery, setLogQuery] = useState("");
+
+  // Only a clean dashboard may be discarded. Never destroy a window
+  // containing a profile editor, credential input, dirty settings, or an
+  // active user operation. Backend tunnel supervision is independent.
+  const canHibernate = Boolean(bootstrap && settingsDraft && page === "dashboard" &&
+    !busy && !refreshing && !editorOpen && !apiKey &&
+    JSON.stringify(settingsDraft) === JSON.stringify(bootstrap.settings) &&
+    selectedProfileId === (bootstrap.profiles[0]?.id || ""));
+  useEffect(() => {
+    void invoke("set_window_idle_for_hibernate", { idle: canHibernate }).catch(() => {});
+  }, [canHibernate]);
 
   const selectedProfile = useMemo(
     () => bootstrap?.profiles.find((profile) => profile.id === selectedProfileId) ?? null,
@@ -167,6 +180,23 @@ function App() {
     }
   }, []);
 
+  // Native tray hide/show is authoritative when the platform does not emit
+  // document.visibilitychange for a hidden native window.
+  useEffect(() => {
+    let disposed = false;
+    const visibilityChanged = () => setWindowVisible(!document.hidden);
+    document.addEventListener("visibilitychange", visibilityChanged);
+    const unsubscribe = listen<boolean>("manager-window-visible", (event) => {
+      if (!disposed) setWindowVisible(event.payload);
+    });
+    void unsubscribe.catch(() => {});
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      void unsubscribe.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, []);
+
   useEffect(() => { void refreshAll(); }, [refreshAll]);
 
   useEffect(() => {
@@ -179,11 +209,17 @@ function App() {
   }, [selectedProfileId, refreshCredential]);
 
   useEffect(() => {
+    if (!windowVisible || page !== "logs" || !selectedProfileId) {
+      logsVersion.current++;
+      setLogLines((current) => current.length ? [] : current);
+      return;
+    }
     const timer = window.setTimeout(() => { void refreshLogs(selectedProfileId, logQuery); }, 200);
     return () => { window.clearTimeout(timer); logsVersion.current++; };
-  }, [selectedProfileId, refreshLogs, logQuery]);
+  }, [windowVisible, page, selectedProfileId, refreshLogs, logQuery]);
 
   useEffect(() => {
+    if (!windowVisible) return;
     let cancelled = false;
     let timer: number;
     const tick = async () => {
@@ -193,10 +229,10 @@ function App() {
     };
     timer = window.setTimeout(tick, 15000);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [refreshInstances]);
+  }, [windowVisible, refreshInstances]);
 
   useEffect(() => {
-    if (page !== "logs" || !selectedProfileId) return;
+    if (!windowVisible || page !== "logs" || !selectedProfileId) return;
     let cancelled = false;
     let timer: number;
     const tick = async () => {
@@ -205,7 +241,7 @@ function App() {
     };
     timer = window.setTimeout(tick, 3000);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [page, selectedProfileId, logQuery, refreshLogs]);
+  }, [windowVisible, page, selectedProfileId, logQuery, refreshLogs]);
 
   function openNewProfile() {
     setEditingProfile(null);

@@ -26,7 +26,7 @@ export interface SearchResult {
  * couldn't be searched (partial: see Unsearched); or it failed (see
  * SearchFailure). The answers are built from it (handlers/search-answers.ts).
  */
-export type SearchOutcome = 'completed' | 'timed_out' | 'stopped' | 'max_results' | 'partial' | 'failed';
+export type SearchOutcome = 'completed' | 'timed_out' | 'stopped' | 'max_results' | 'memory_limit' | 'partial' | 'failed';
 
 /** What a search couldn't search (outcome 'partial') */
 export type UnsearchedKind =
@@ -66,6 +66,8 @@ export interface SearchSession {
   id: string;
   process: ChildProcess;
   results: SearchResult[];
+  resultBytes: number; // conservative retained-result estimate
+  resultLimitReached?: boolean;
   isComplete: boolean;
   error?: string;
   startTime: number;
@@ -84,7 +86,7 @@ export interface SearchSession {
   printedOutput?: boolean;  // ripgrep wrote to stdout (see the 'close' handler)
   stoppedRipgrep?: boolean;  // We stopped ripgrep (stopRipgrep): its end without an exit code is no failure
   timeLimitMs?: number;  // The time limit in effect, if any
-  stopReason?: 'timed_out' | 'stopped' | 'max_results';  // What stopped the search first, if anything did
+  stopReason?: 'timed_out' | 'stopped' | 'max_results' | 'memory_limit';  // What stopped the search first, if anything did
   unsearched: Map<UnsearchedKind, Unsearched>;  // What couldn't be searched so far
   ripgrepTrouble?: string;  // How ripgrep ended unexpectedly, or its first error that isn't about permissions
   failure?: SearchFailure;  // ripgrep couldn't search at all; or set on completion (see outcomeOf)
@@ -242,17 +244,18 @@ function characterClassEnd(glob: string, start: number): number {
 
 /**
  * The longest line of ripgrep output the server assembles, in characters: a
- * match or context line in its JSON. Half of V8's longest string (2^29 - 24
- * characters in Node 24), past which the append throws and the server exits:
- * only a longer line is skipped, and answers name its file. Any shorter line is
- * processed whole.
+ * match or context line in its JSON. Bound memory before JSON decoding and
+ * string flattening multiply the allocation; longer lines are skipped with
+ * the file reported in the search answer. Ordinary lines are processed whole.
  */
-export const MAX_OUTPUT_LINE_CHARS = Math.floor(constants.MAX_STRING_LENGTH / 2);
+export const MAX_OUTPUT_LINE_CHARS = Math.min(16 * 1024 * 1024, Math.floor(constants.MAX_STRING_LENGTH / 2));
 
 /** The most of ripgrep's error output (stderr) a session keeps, in characters */
 const MAX_KEPT_ERROR_CHARS = 64 * 1024;
 export const MAX_ACTIVE_SEARCH_SESSIONS = 16;
 export const MAX_CACHED_SEARCH_SESSIONS = 64;
+export const MAX_SEARCH_RESULT_BYTES = 2 * 1024 * 1024;
+export const MAX_CACHED_SEARCH_BYTES = 32 * 1024 * 1024;
 
 /**
  * Search Session Manager - handles ripgrep processes like terminal sessions
@@ -316,6 +319,7 @@ export const MAX_CACHED_SEARCH_SESSIONS = 64;
       id: sessionId,
       process: rgProcess,
       results: [],
+      resultBytes: 0,
       isComplete: false,
       startTime: Date.now(),
       lastReadTime: Date.now(),
@@ -430,7 +434,7 @@ export const MAX_CACHED_SEARCH_SESSIONS = 64;
     }
 
     // Get all results (excluding internal markers)
-    const allResults = session.results.filter(r => r.file !== '__LAST_READ_MARKER__');
+    const allResults = session.results;
     
     // Every read keeps the session from cleanup, a read of the last results too
     session.lastReadTime = Date.now();
@@ -978,12 +982,15 @@ export const MAX_CACHED_SEARCH_SESSIONS = 64;
    * Called automatically by cleanup interval
    */
   private pruneCachedSessions(): void {
-    if (this.sessions.size <= MAX_CACHED_SEARCH_SESSIONS) return;
+    let bytes = 0;
+    for (const session of this.sessions.values()) bytes += session.resultBytes;
+    if (this.sessions.size <= MAX_CACHED_SEARCH_SESSIONS && bytes <= MAX_CACHED_SEARCH_BYTES) return;
     const completed = [...this.sessions.values()]
       .filter(session => session.isComplete)
       .sort((a, b) => a.lastReadTime - b.lastReadTime);
     for (const session of completed) {
-      if (this.sessions.size <= MAX_CACHED_SEARCH_SESSIONS) break;
+      if (this.sessions.size <= MAX_CACHED_SEARCH_SESSIONS && bytes <= MAX_CACHED_SEARCH_BYTES) break;
+      bytes -= session.resultBytes;
       this.sessions.delete(session.id);
     }
   }
@@ -1309,10 +1316,11 @@ export const MAX_CACHED_SEARCH_SESSIONS = 64;
       totalMatches: session.totalMatches,
       runtime: session.endTime - session.startTime,
       outcome: session.outcome,
-      wasIncomplete: session.outcome === 'partial'  // Some files couldn't be searched
+      wasIncomplete: session.outcome === 'partial' || session.outcome === 'memory_limit'  // Some files couldn't be searched
     });
 
     session.markCompleted();
+    this.pruneCachedSessions();
 
     // Rely on cleanupSessions(maxAge) only; no per-session timer
   }
@@ -1374,7 +1382,8 @@ export const MAX_CACHED_SEARCH_SESSIONS = 64;
       session.buffer += text;
       return;
     }
-    const file = this.fileOfOutputLine((session.buffer + text).slice(0, 4096)) ?? '';
+    const prefix = session.buffer.slice(0, 4096);
+    const file = this.fileOfOutputLine(prefix + text.slice(0, 4096 - prefix.length)) ?? '';
     session.skippedLines.set(file, (session.skippedLines.get(file) ?? 0) + 1);
     session.skippingLine = true;
     session.buffer = '';
@@ -1448,8 +1457,7 @@ export const MAX_CACHED_SEARCH_SESSIONS = 64;
       session.trailingContext = undefined;
     } else if (!this.atMaxResults(session)) {
       if (line.kind === 'context') {
-        session.results.push(line.result);
-        session.totalContextLines++;
+        if (this.retainResult(session, line.result)) session.totalContextLines++;
       } else {
         // Note where this match's trailing context ends, in case it is the last match
         const contextLines = session.options.contextLines ?? 0;
@@ -1462,8 +1470,7 @@ export const MAX_CACHED_SEARCH_SESSIONS = 64;
       const trailing = session.trailingContext;
       const lineNumber = line.result.line;
       if (trailing && line.result.file === trailing.file && lineNumber !== undefined && lineNumber <= trailing.lastLine) {
-        session.results.push({ ...line.result, context: true });
-        session.totalContextLines++;
+        if (this.retainResult(session, { ...line.result, context: true })) session.totalContextLines++;
         if (lineNumber === trailing.lastLine) {
           session.trailingContext = undefined;
         }
@@ -1480,10 +1487,27 @@ export const MAX_CACHED_SEARCH_SESSIONS = 64;
    * The one place a session counts a match - from ripgrep, Excel or DOCX alike -
    * so maxResults caps the TOTAL number of matches a search returns.
    */
+  private retainResult(session: SearchSession, result: SearchResult): boolean {
+    if (session.isComplete || session.resultLimitReached || !this.sessions.has(session.id)) return false;
+    const cost = 128 + 2 * ((result.file?.length ?? 0) + (result.match?.length ?? 0));
+    if (session.resultBytes + cost > MAX_SEARCH_RESULT_BYTES) {
+      // Explicitly report incomplete results, never silently discard rows.
+      session.resultLimitReached = true;
+      session.stopReason = 'memory_limit';
+      session.trailingContext = undefined;
+      this.stopSources(session);
+      return false;
+    }
+    session.results.push(result);
+    session.resultBytes += cost;
+    this.pruneCachedSessions();
+    return true;
+  }
+
   private collectMatch(session: SearchSession, result: SearchResult): void {
     if (this.atMaxResults(session)) return;
 
-    session.results.push(result);
+    if (!this.retainResult(session, result)) return;
     session.totalMatches++;
 
     if (this.atMaxResults(session)) {

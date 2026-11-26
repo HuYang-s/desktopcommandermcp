@@ -5,7 +5,7 @@ import { logger } from './logger.js';
  * whose load() loads it on first use (#715). Loading them before initialize
  * took 25-90 s on one reporter's machine and timed the client out, and loading
  * one inside the tool call that first needs it can take longer than a client
- * waits. So the server preloads them right after initialize, one at a time
+ * waits. So the server loads them on demand or, optionally, right after initialize
  * (preloadFileSupport() in utils/files/factory.ts), and until one is loaded the
  * calls that need it answer at once that it is still loading. preload() loads
  * it on a later turn of the event loop, so a call that starts it answers

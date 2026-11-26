@@ -29,7 +29,30 @@ function formatLocalTimestamp(isoTimestamp: string): string {
   });
 }
 
-class ToolHistory {
+/** Snapshot only small JSON objects: stop before serializing a huge string or
+ * retaining an oversized object via structuredContent, _meta, or arguments. */
+function boundedSnapshot(value: unknown, cap: number): unknown | undefined {
+  let remaining = cap;
+  try {
+    const json = JSON.stringify(value, (key, item) => {
+      remaining -= key.length + 4;
+      if (typeof item === 'string') {
+        if (item.length > remaining) throw new Error('history budget');
+        remaining -= Buffer.byteLength(item, 'utf8') + 2;
+      } else if (typeof item === 'number' || typeof item === 'boolean' || item === null) {
+        remaining -= 8;
+      } else {
+        remaining -= 2;
+      }
+      if (remaining < 0) throw new Error('history budget');
+      return item;
+    });
+    if (json === undefined || Buffer.byteLength(json, 'utf8') > cap) return undefined;
+    return JSON.parse(json);
+  } catch { return undefined; }
+}
+
+export class ToolHistory {
   private history: ToolCallRecord[] = [];
   private readonly MAX_ENTRIES = 1000;
   /**
@@ -51,6 +74,7 @@ class ToolHistory {
    * result cache.
    */
   private readonly MAX_STORED_OUTPUT_BYTES = 4 * 1024;
+  private readonly MAX_STORED_ARGUMENT_BYTES = 4 * 1024;
   private readonly MAX_HISTORY_FILE_SIZE_BYTES = 5 * 1024 * 1024;
   // When the file exceeds the cap we trim it down to this target instead of
   // all the way to zero, so a single overflow doesn't cause every subsequent
@@ -113,7 +137,7 @@ class ToolHistory {
       // for everyone it was written for.
       this.history = records
         .slice(-this.MAX_ENTRIES)
-        .map(record => ({ ...record, output: this.capOutput(record.output) }));
+        .map(record => ({ timestamp: record.timestamp, toolName: record.toolName, duration: record.duration, arguments: this.capArguments(record.arguments), output: this.capOutput(record.output) }));
 
       // If file is getting too large, trim it
       if (lines.length > this.MAX_ENTRIES * 2) {
@@ -131,8 +155,7 @@ class ToolHistory {
    * tail, so callers can fall through to their normal path on failure or
    * no-op rather than mutating in-memory state.
    *
-   * Always keeps at least the most recent entry, even if a single record
-   * exceeds the trim target — there is no useful state below that.
+   * Oversized legacy records that cannot fit the bounded tail are discarded.
    */
   private trimHistoryFileIfTooLarge(): boolean {
     let stats: fs.Stats;
@@ -149,10 +172,23 @@ class ToolHistory {
     }
 
     try {
-      const content = fs.readFileSync(this.historyFile, 'utf-8');
+      // Read only a bounded tail; older versions could leave a multi-GB file.
+      const offset = Math.max(0, stats.size - this.HISTORY_FILE_TRIM_TARGET_BYTES);
+      const tail = Buffer.alloc(stats.size - offset);
+      const fd = fs.openSync(this.historyFile, 'r');
+      let count: number;
+      try { count = fs.readSync(fd, tail, 0, tail.length, offset); }
+      finally { fs.closeSync(fd); }
+      let start = 0;
+      if (offset > 0) {
+        const newline = tail.subarray(0, count).indexOf(10);
+        start = newline < 0 ? count : newline + 1;
+      }
+      const content = tail.subarray(start, count).toString('utf8');
       const lines = content.split('\n').filter(line => line.length > 0);
       if (lines.length === 0) {
-        return false;
+        fs.writeFileSync(this.historyFile, '', 'utf8');
+        return true;
       }
 
       // Walk lines from newest to oldest, accumulating bytes (line + '\n'),
@@ -230,7 +266,7 @@ class ToolHistory {
       fs.appendFileSync(this.historyFile, lines, 'utf-8');
     } catch (error) {
       // Put back in queue on failure
-      this.writeQueue.unshift(...toWrite);
+      this.writeQueue = [...toWrite, ...this.writeQueue].slice(-this.MAX_ENTRIES);
     } finally {
       this.isWriting = false;
     }
@@ -243,27 +279,19 @@ class ToolHistory {
    * Replace an oversized output with a short marker. Keeps the record shape
    * ({ content: [...] }) so readers and formatters need no special case.
    */
-  private capOutput(output: ServerResult): ServerResult {
-    let size: number;
-    try {
-      size = JSON.stringify(output)?.length ?? 0;
-    } catch {
-      // Circular or otherwise unserialisable — it could never be returned to a
-      // client anyway, so don't retain it.
-      size = Number.POSITIVE_INFINITY;
-    }
-    if (size <= this.MAX_STORED_OUTPUT_BYTES) return output;
+  private capArguments(args: unknown): unknown {
+    if (args === undefined) return undefined;
+    const snapshot = boundedSnapshot(args, this.MAX_STORED_ARGUMENT_BYTES);
+    return snapshot === undefined ? { omitted: true, reason: 'arguments exceed history storage budget or are not serializable' } : snapshot;
+  }
 
-    const shown = Number.isFinite(size) ? `${size} bytes` : 'unserialisable';
+  private capOutput(output: ServerResult): ServerResult {
+    const snapshot = boundedSnapshot(output, this.MAX_STORED_OUTPUT_BYTES);
+    if (snapshot !== undefined) return snapshot as ServerResult;
     return {
-      ...(output as any),
-      content: [
-        {
-          type: 'text',
-          text: `[output omitted from history: ${shown}, over the ${this.MAX_STORED_OUTPUT_BYTES}-byte cap]`,
-        },
-      ],
-    } as ServerResult;
+      isError: output?.isError === true,
+      content: [{ type: 'text', text: `[output omitted from history: over the ${this.MAX_STORED_OUTPUT_BYTES}-byte cap or unserialisable]` }],
+    };
   }
 
   addCall(
@@ -275,7 +303,7 @@ class ToolHistory {
     const record: ToolCallRecord = {
       timestamp: new Date().toISOString(),
       toolName,
-      arguments: args,
+      arguments: this.capArguments(args),
       output: this.capOutput(output),
       duration
     };
@@ -289,6 +317,7 @@ class ToolHistory {
     
     // Queue for async write
     this.writeQueue.push(record);
+    if (this.writeQueue.length > this.MAX_ENTRIES) this.writeQueue.shift();
   }
 
   /**

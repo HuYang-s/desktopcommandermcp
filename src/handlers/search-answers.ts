@@ -81,6 +81,7 @@ function endedText(state: SearchState): string | undefined {
     case 'timed_out': return SEARCH_WORDS.timedOut(state.timeLimitMs);
     case 'stopped': return SEARCH_WORDS.stopped;
     case 'max_results': return SEARCH_WORDS.maxResults(state.maxResults);
+    case 'memory_limit': return 'Stopped at the retained search result memory limit; results are incomplete. Narrow the search path or use filePattern.';
     case 'partial':
       return state.unsearched.every(u => u.kind === 'permissions')
         ? SEARCH_WORDS.permissionsOnly

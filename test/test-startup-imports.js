@@ -215,6 +215,20 @@ export default async function runTests() {
       await server.close();
     }
 
+    const lazy = await startServerRecordingModules({ warmup: false });
+    try {
+      await sleep(1500);
+      assert.deepStrictEqual(heavyLoaded(lazy.modules()), [], 'idle default worker must not import document packages');
+      const listed = await lazy.client.listTools();
+      assert(listed.tools.length > 0);
+      assert.deepStrictEqual(heavyLoaded(lazy.modules()), [], 'tools/list must not import document packages');
+      const lazyDir = fs.mkdtempSync(path.join(dir, "lazy-"));
+      await testFilesWorkOnceLoaded(lazy, lazyDir);
+      console.log('✓ default on-demand document loading keeps idle workers lean and all three document formats work');
+    } finally {
+      await lazy.close();
+    }
+
     // PDF reading support held back: unpdf (loaded with import()) doesn't load
     // until the server is released
     const heldPdf = path.join(dir, 'held.pdf');

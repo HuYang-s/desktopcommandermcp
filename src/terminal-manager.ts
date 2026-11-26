@@ -93,14 +93,14 @@ export interface ProcessStartResult extends CommandExecutionResult {
  * The cap also bounds the cost of the reads that are O(total output), such as
  * since-start snapshot reads.
  */
-export const MAX_BUFFERED_OUTPUT_CHARS = 50 * 1024 * 1024;  // per session; oldest lines evicted first
-export const MAX_BUFFERED_OUTPUT_LINES = 1_000_000;
-export const MAX_COMPLETED_OUTPUT_CHARS = 100 * 1024 * 1024;
-export const MAX_COMPLETED_OUTPUT_LINES = 1_000_000;
+export const MAX_BUFFERED_OUTPUT_CHARS = 16 * 1024 * 1024;  // per session; oldest lines evicted first
+export const MAX_BUFFERED_OUTPUT_LINES = 200_000;
+export const MAX_COMPLETED_OUTPUT_CHARS = 32 * 1024 * 1024;
+export const MAX_COMPLETED_OUTPUT_LINES = 400_000;
 const MAX_COMPLETED_SESSIONS = 100;
 export const MAX_ACTIVE_SESSIONS = 32;
-export const MAX_ACTIVE_OUTPUT_CHARS = 100 * 1024 * 1024;
-export const MAX_ACTIVE_OUTPUT_LINES = 1_000_000;
+export const MAX_ACTIVE_OUTPUT_CHARS = 32 * 1024 * 1024;
+export const MAX_ACTIVE_OUTPUT_LINES = 400_000;
 const MAX_TIMING_EVENTS = 4096;
 const MAX_LINE_CHARS = 1024 * 1024;                  // force-split longer lines so eviction can work
 const MAX_WAIT_OUTPUT_CHARS = 2 * 1024 * 1024;       // start_process wait buffer (the initial output it returns)

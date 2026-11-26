@@ -2,7 +2,7 @@
 
 mod manager;
 
-use tauri::{image::Image, menu::{Menu, MenuItem, PredefinedMenuItem}, tray::TrayIconBuilder, AppHandle, Manager, RunEvent, WindowEvent};
+use tauri::{image::Image, menu::{Menu, MenuItem, PredefinedMenuItem}, tray::TrayIconBuilder, AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 
 const TRAY_ID: &str = "dc-manager-tray";
 const SHOW_ID: &str = "dc-show-window";
@@ -46,11 +46,100 @@ fn status_icon() -> Image<'static> {
     Image::new_owned(rgba, size, size)
 }
 
+// WebView2 can trim its own caches without killing the renderer or tunnel.
+#[cfg(target_os = "windows")]
+fn set_webview_memory_target(window: &tauri::WebviewWindow, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+    let _ = window.with_webview(move |view| {
+        let result = unsafe {
+            view.controller().CoreWebView2().and_then(|core| {
+                let core: ICoreWebView2_19 = core.cast()?;
+                core.SetMemoryUsageTargetLevel(if low {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                })
+            })
+        };
+        if let Err(error) = result {
+            // Older WebView2 runtimes do not implement this interface.
+            eprintln!("WebView2 memory target unavailable: {error}");
+        }
+    });
+}
+
+// The native supervisor owns the tunnels; the WebView is only a client UI.
+// Drop a safe idle Windows dashboard after the low-memory grace period.
+#[derive(Default)]
+struct WindowLifecycle {
+    safe: std::sync::atomic::AtomicBool,
+    generation: std::sync::atomic::AtomicU64,
+}
+
+fn cancel_hibernate(app: &AppHandle) {
+    app.state::<WindowLifecycle>().generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+#[cfg(target_os = "windows")]
+fn schedule_hibernate(app: &AppHandle) {
+    use std::sync::atomic::Ordering;
+    let state = app.state::<WindowLifecycle>();
+    let generation = state.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    if !state.safe.load(Ordering::Acquire) { return; }
+    if !app.get_webview_window("main").is_some_and(|w| matches!(w.is_visible(), Ok(false))) { return; }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let state = app.state::<WindowLifecycle>();
+            if state.generation.load(Ordering::Acquire) != generation || !state.safe.load(Ordering::Acquire) { return; }
+            if let Some(window) = app.get_webview_window("main") {
+                if matches!(window.is_visible(), Ok(false)) {
+                    state.safe.store(false, Ordering::Release);
+                    if let Err(error) = window.destroy() { eprintln!("Idle WebView release failed: {error}"); }
+                }
+            }
+        });
+    });
+}
+
+#[tauri::command]
+fn set_window_idle_for_hibernate(app: AppHandle, idle: bool) {
+    let state = app.state::<WindowLifecycle>();
+    let changed = state.safe.swap(idle, std::sync::atomic::Ordering::AcqRel) != idle;
+    if !changed { return; }
+    cancel_hibernate(&app);
+    #[cfg(target_os = "windows")]
+    if idle { schedule_hibernate(&app); }
+}
+
 fn reveal_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    cancel_hibernate(app);
+    let window = app.get_webview_window("main").or_else(|| {
+        #[cfg(target_os = "windows")]
+        {
+            let config = app.config().app.windows.iter().find(|w| w.label == "main")?;
+            app.state::<WindowLifecycle>().safe.store(false, std::sync::atomic::Ordering::Release);
+            match tauri::WebviewWindowBuilder::from_config(app, config).and_then(|builder| builder.build()) {
+                Ok(window) => Some(window),
+                Err(error) => { eprintln!("Restore manager window failed: {error}"); None }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        { None }
+    });
+    if let Some(window) = window {
         #[cfg(target_os = "windows")]
         let _ = window.set_skip_taskbar(false);
+        #[cfg(target_os = "windows")]
+        set_webview_memory_target(&window, false);
         let _ = window.show();
+        let _ = window.emit("manager-window-visible", true);
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
@@ -60,6 +149,9 @@ fn reveal_main(app: &AppHandle) {
 fn hide_main(app: &AppHandle) -> bool {
     let Some(window) = app.get_webview_window("main") else { return false; };
     if window.hide().is_err() { return false; }
+    let _ = window.emit("manager-window-visible", false);
+    #[cfg(target_os = "windows")]
+    set_webview_memory_target(&window, true);
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_visible(true);
         #[cfg(target_os = "macos")]
@@ -70,6 +162,8 @@ fn hide_main(app: &AppHandle) -> bool {
     write_tray_diagnostics(app);
     #[cfg(target_os = "windows")]
     let _ = window.set_skip_taskbar(true);
+    #[cfg(target_os = "windows")]
+    schedule_hibernate(app);
     true
 }
 
@@ -139,6 +233,7 @@ fn main() {
     };
     let builder = tauri::Builder::default()
         .manage(state)
+        .manage(WindowLifecycle::default())
         .setup(|app| {
             // Never return Err through Tauri's Ready callback: it panics.
             if let Err(error) = manager::verify_startup_lock(app.handle()) {
@@ -191,6 +286,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            set_window_idle_for_hibernate,
             manager::get_bootstrap,
             manager::save_profile,
             manager::delete_profile,
@@ -214,6 +310,10 @@ fn main() {
     app.run(|app, event| match event {
             #[cfg(debug_assertions)]
             RunEvent::Ready if std::env::args().any(|a| a == "--tray-self-test") => tray_self_test(app.clone()),
+            #[cfg(debug_assertions)]
+            RunEvent::Ready if std::env::args().any(|a| a == "--memory-self-test") => memory_self_test(app.clone()),
+            #[cfg(target_os = "windows")]
+            RunEvent::ExitRequested { code: None, api, .. } if app.tray_by_id(TRAY_ID).is_some() => api.prevent_exit(),
             RunEvent::Exit => manager::shutdown_owned(app),
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => reveal_main(app),
@@ -268,4 +368,84 @@ mod tray_tests {
         assert!(rgba.chunks_exact(4).any(|p| p[3] == 255));
         assert!(rgba.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255));
     }
+}
+
+// Real native window lifecycle test in an isolated candidate installation.
+#[cfg(debug_assertions)]
+fn memory_self_test(app: AppHandle) {
+    std::thread::spawn(move || {
+        use std::time::Duration;
+        fn main_call<T: Send + 'static>(app: &AppHandle, f: impl FnOnce(&AppHandle) -> T + Send + 'static) -> Option<T> {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let handle = app.clone();
+            app.run_on_main_thread(move || { let _ = tx.send(f(&handle)); }).ok()?;
+            rx.recv_timeout(Duration::from_secs(5)).ok()
+        }
+        #[cfg(target_os = "windows")]
+        fn memory_target(app: &AppHandle) -> Option<i32> {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL};
+            use windows_core::Interface;
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let window = app.get_webview_window("main")?;
+            window.with_webview(move |view| {
+                let value = unsafe {
+                    view.controller().CoreWebView2().and_then(|core| {
+                        let core: ICoreWebView2_19 = core.cast()?;
+                        let mut level = COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL(0);
+                        core.MemoryUsageTargetLevel(&mut level)?;
+                        Ok(level.0)
+                    })
+                };
+                let _ = tx.send(value.ok());
+            }).ok()?;
+            rx.recv_timeout(Duration::from_secs(5)).ok().flatten()
+        }
+        #[cfg(not(target_os = "windows"))]
+        fn memory_target(_app: &AppHandle) -> Option<i32> { None }
+        let dir = match app.path().app_config_dir() {
+            Ok(dir) => dir,
+            Err(_) => { app.exit(1); return; }
+        };
+        let phase = |name: &str| { let _ = std::fs::write(dir.join("memory-test-phase.txt"), name); };
+        let mut checks = Vec::new();
+        std::thread::sleep(Duration::from_secs(2));
+        phase("visible");
+        std::thread::sleep(Duration::from_secs(5));
+        let visible = main_call(&app, |a| a.get_webview_window("main").is_some_and(|w| matches!(w.is_visible(), Ok(true)))) == Some(true);
+        let normal = memory_target(&app);
+        checks.push(serde_json::json!({"phase":"visible","window":visible,"memoryTarget":normal}));
+        let mut passed = visible && (!cfg!(target_os = "windows") || normal == Some(0));
+        let hidden = main_call(&app, |a| hide_main(a)) == Some(true);
+        phase("hidden");
+        std::thread::sleep(Duration::from_secs(10));
+        let invisible = main_call(&app, |a| a.get_webview_window("main").is_some_and(|w| matches!(w.is_visible(), Ok(false)))) == Some(true);
+        let low = memory_target(&app);
+        checks.push(serde_json::json!({"phase":"hidden","windowHidden":invisible,"memoryTarget":low}));
+        passed &= hidden && invisible && (!cfg!(target_os = "windows") || low == Some(1));
+        #[cfg(target_os = "windows")]
+        {
+            // Allow startup discovery to finish and the real frontend to report
+            // safe dashboard state. The existing hidden window must disappear.
+            let deadline = std::time::Instant::now() + Duration::from_secs(45);
+            while std::time::Instant::now() < deadline && app.get_webview_window("main").is_some() {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            let released = app.get_webview_window("main").is_none();
+            checks.push(serde_json::json!({"phase":"hibernated","webviewReleased":released}));
+            passed &= released;
+            phase("hibernated");
+            std::thread::sleep(Duration::from_secs(8));
+        }
+        let _ = main_call(&app, |a| reveal_main(a));
+        phase("restored");
+        std::thread::sleep(Duration::from_secs(3));
+        let restored = main_call(&app, |a| a.get_webview_window("main").is_some_and(|w| matches!(w.is_visible(), Ok(true)))) == Some(true);
+        let normal = memory_target(&app);
+        checks.push(serde_json::json!({"phase":"restored","window":restored,"memoryTarget":normal}));
+        passed &= restored && (!cfg!(target_os = "windows") || normal == Some(0));
+        let report = serde_json::json!({"status":if passed {"PASS"} else {"FAIL"},"checks":checks,"pid":std::process::id()});
+        let _ = std::fs::write(dir.join("memory-self-test.json"), report.to_string());
+        phase("finished");
+        app.exit(if passed {0} else {1});
+    });
 }

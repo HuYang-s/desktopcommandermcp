@@ -79,17 +79,11 @@ async function howStarted(run, script) {
   assert.strictEqual(params(await run({ env: { npm_package_version: '9.9.9' } })).app_version, '9.9.9', 'npm\'s');
   const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
   assert.strictEqual(first.app_version, version, 'the version from package.json');
-  // The bins in dist/ read it from dist/version.js. On Windows they can't yet: they import the file by its path,
-  // which ESM refuses there (it needs a file: URL), so every Windows install says "unknown"
+  // The bins in dist/ read the version via a file URL on every platform.
   const fromDist = params(await runInstallScript(`dist/${script.file}`, {
     platform: 'linux', commands: ANSWERED, prepare: script.prepare, env: CLEAN,
   }));
-  if (process.platform === 'win32') {
-    skip(`${script.file}: on Windows getVersion imports dist/version.js by its path, which ESM refuses; `
-      + 'app_version is "unknown" (a product bug, its own fix PR)');
-  } else {
-    assert.strictEqual(fromDist.app_version, version, 'the version from dist/version.js');
-  }
+  assert.strictEqual(fromDist.app_version, version, 'the version from dist/version.js');
   const noNpm = params(await run({ commands: { ...ANSWERED, 'npm --version': { error: 'not found' } } }));
   assert.strictEqual(noNpm.npm_version, 'unknown', 'no npm');
   const broken = params(await run({ commands: { ...ANSWERED, 'npm --version': { throw: 'spawn failed' } } }));

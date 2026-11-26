@@ -8,6 +8,7 @@ import { promises as fs } from 'node:fs';
 const exec=promisify(execFile);
 const text=(v,n=160)=>String(v??'').replace(/[\x00-\x1f\x7f]/g,' ').slice(0,n);
 const num=v=>v===null||v===undefined||v===''?null:Number.isFinite(Number(v))?Math.max(0,Number(v)):null;
+export const WINDOWS_DIAGNOSTIC_TIMEOUT_MS=25000;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const psExe=()=>path.join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
 async function fixed(file,args,timeout=4500){
@@ -17,7 +18,12 @@ async function fixed(file,args,timeout=4500){
 // A cold PowerShell process on a loaded Windows host may take several seconds
 // before executing the fixed diagnostic. Keep it bounded independently of the
 // faster POSIX probes; the private RPC budget must exceed this deadline.
-async function powershell(script){return fixed(psExe(),['-NoLogo','-NoProfile','-NonInteractive','-Command',"[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[Console]::OutputEncoding; "+script],12000);}
+async function powershell(script){
+ // Encode the fixed, internal program as UTF-16LE, the documented PowerShell
+ // input format. This preserves JSON quotes and avoids native argument parsing.
+ const program="[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[Console]::OutputEncoding; "+script;
+ return fixed(psExe(),['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(program,'utf16le').toString('base64')],WINDOWS_DIAGNOSTIC_TIMEOUT_MS);
+}
 function cpuTicks(){return os.cpus().reduce((a,c)=>{for(const [k,v] of Object.entries(c.times)){a.total+=v;if(k==='idle')a.idle+=v;}return a;},{total:0,idle:0});}
 async function cpuPercent(){const a=cpuTicks();await wait(350);const b=cpuTicks();return b.total>a.total?Math.round(1000*(1-(b.idle-a.idle)/(b.total-a.total)))/10:null;}
 async function memMac(){
@@ -58,17 +64,55 @@ export async function collectMetrics(workspace){
  const [cpu,disk,mac,gpu]=await Promise.allSettled(tasks);
  return {sampledAt:new Date().toISOString(),platform:process.platform,cpuUtilizationPercent:cpu.status==='fulfilled'?cpu.value:null,uptimeSeconds:Math.floor(os.uptime()),memory:{totalBytes:os.totalmem(),osReportedFreeBytes:os.freemem(),macOS:mac.status==='fulfilled'?mac.value:null},disk:disk.status==='fulfilled'?{totalBytes:disk.value.blocks*disk.value.bsize,availableBytes:disk.value.bavail*disk.value.bsize,scope:'shared workspace volume'}:null,gpus:gpu.status==='fulfilled'?gpu.value:[],notes:['CPU is sampled over approximately 350 ms.','OS-reported free memory is not equivalent to memory pressure.','GPU telemetry is optional; empty means unavailable, not zero usage.']};
 }
+// Use one native process snapshot with bounded, read-only per-process fields.
+// Protected or exited processes may not expose CPU time; preserve null rather than aborting the report.
+const windowsProcessesScript=[
+  "$items=New-Object 'System.Collections.Generic.List[object]';",
+  "foreach($p in [System.Diagnostics.Process]::GetProcesses()){try{$name=$p.ProcessName;$id=$p.Id;$rss=$p.WorkingSet64;$cpu=$null;try{$cpu=$p.TotalProcessorTime.TotalSeconds}catch{};$items.Add([pscustomobject]@{Id=$id;ProcessName=$name;WorkingSet64=$rss;CPU=$cpu})}catch{}finally{$p.Dispose()}};",
+  "ConvertTo-Json -InputObject @($items | Sort-Object WorkingSet64 -Descending | Select-Object -First 50) -Compress"
+].join(' ');
+const windowsAppsScript=[
+   "$items=New-Object 'System.Collections.Generic.List[object]';",
+   "$roots=@(@{h=[Microsoft.Win32.Registry]::LocalMachine;p='Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'},@{h=[Microsoft.Win32.Registry]::LocalMachine;p='Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall'},@{h=[Microsoft.Win32.Registry]::CurrentUser;p='Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'});",
+   "foreach($root in $roots){if($items.Count -ge 500){break};$key=$null;try{$key=$root.h.OpenSubKey($root.p,$false);if($null -eq $key){continue};foreach($name in $key.GetSubKeyNames()){if($items.Count -ge 500){break};$sub=$null;try{$sub=$key.OpenSubKey($name,$false);if($null -eq $sub){continue};$display=$sub.GetValue('DisplayName');if($display){$items.Add([pscustomobject]@{DisplayName=[string]$display;DisplayVersion=[string]$sub.GetValue('DisplayVersion')})}}catch{}finally{if($sub){$sub.Dispose()}}}}catch{}finally{if($key){$key.Dispose()}}};",
+   "ConvertTo-Json -InputObject @($items.ToArray()) -Compress"
+].join(' ');
+
+function parseWindowsProcesses(out){
+ const parsed=JSON.parse(out||'[]');
+ return (Array.isArray(parsed)?parsed:[parsed]).map(x=>({pid:num(x.Id),name:text(x.ProcessName),residentBytes:num(x.WorkingSet64),cpuSeconds:num(x.CPU)}));
+}
+function parseWindowsApps(out){
+ const parsed=JSON.parse(out||'[]');
+ return (Array.isArray(parsed)?parsed:[parsed]).map(x=>({name:text(x.DisplayName),version:text(x.DisplayVersion,80)}));
+}
+function processReport(rows,limit){
+ return {sampledAt:new Date().toISOString(),sort:'resident memory descending',processes:rows.filter(x=>x.pid>0).sort((a,b)=>b.residentBytes-a.residentBytes).slice(0,limit),note:'Process names only; no command lines, arguments, environment variables or account names.'};
+}
+// Cold Windows runners should not launch two PowerShell runtimes concurrently.
+// Collect both required inventories in one fixed process; no partial-success fallback.
+export async function collectSystemInventory(workspace){
+ if(process.platform!=='win32'){
+  const [metrics,processes,apps]=await Promise.all([collectMetrics(workspace),listProcesses(30),listInstalledApps(100)]);
+  return {metrics,processes,apps};
+ }
+ const command="$processJson=& { "+windowsProcessesScript+" }; $appsJson=& { "+windowsAppsScript+" }; ";
+ const raw=await powershell(command+" Write-Output ('{\"processes\":'+$processJson+',\"apps\":'+$appsJson+'}')");
+ const parsed=JSON.parse(raw);
+ if(!Array.isArray(parsed.processes)||!Array.isArray(parsed.apps))throw Error('Invalid inventory output');
+ const rows=parseWindowsApps(JSON.stringify(parsed.apps));
+ return {metrics:await collectMetrics(workspace),processes:processReport(parseWindowsProcesses(JSON.stringify(parsed.processes)),30),apps:paginateInstalledApps(rows,100,0,{sourceMayBeCapped:rows.length>=500})};
+}
 export async function listProcesses(limit=20){
  if(!Number.isInteger(limit)||limit<1||limit>50)throw Error('limit must be 1-50');
  let rows=[];
  if(process.platform==='win32'){
-  const out=await powershell('Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 50 Id,ProcessName,WorkingSet64,CPU | ConvertTo-Json -Compress');
-  const parsed=JSON.parse(out||'[]');rows=(Array.isArray(parsed)?parsed:[parsed]).map(x=>({pid:num(x.Id),name:text(x.ProcessName),residentBytes:num(x.WorkingSet64),cpuSeconds:num(x.CPU)}));
+  rows=parseWindowsProcesses(await powershell(windowsProcessesScript));
  }else if(process.platform==='darwin'){
   const out=await fixed('/bin/ps',['-axo','pid=,rss=,%cpu=,comm=','-m']);
   rows=out.split('\n').map(l=>{const m=l.match(/^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(.+)$/);return m?{pid:Number(m[1]),name:text(path.basename(m[4].trim())),residentBytes:Number(m[2])*1024,cpuPercent:num(m[3])}:null;}).filter(Boolean);
  }else throw Error('Unsupported OS');
- return {sampledAt:new Date().toISOString(),sort:'resident memory descending',processes:rows.filter(x=>x.pid>0).sort((a,b)=>b.residentBytes-a.residentBytes).slice(0,limit),note:'Process names only; no command lines, arguments, environment variables or account names.'};
+ return processReport(rows,limit);
 }
 export async function listInstalledApps(limit=50,offset=0){
  if(!Number.isInteger(offset)||offset<0||offset>500)throw Error('offset must be 0-500');
@@ -82,13 +126,7 @@ export async function listInstalledApps(limit=50,offset=0){
   // Use RegistryKey's direct read-only API instead of materializing every
   // uninstall registration as a PowerShell provider object. Return only names
   // and versions, stop at the existing 500-registration cap, close every key.
-  const out=await powershell([
-   "$items=New-Object 'System.Collections.Generic.List[object]';",
-   "$roots=@(@{h=[Microsoft.Win32.Registry]::LocalMachine;p='Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'},@{h=[Microsoft.Win32.Registry]::LocalMachine;p='Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall'},@{h=[Microsoft.Win32.Registry]::CurrentUser;p='Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'});",
-   "foreach($root in $roots){if($items.Count -ge 500){break};$key=$null;try{$key=$root.h.OpenSubKey($root.p,$false);if($null -eq $key){continue};foreach($name in $key.GetSubKeyNames()){if($items.Count -ge 500){break};$sub=$null;try{$sub=$key.OpenSubKey($name,$false);if($null -eq $sub){continue};$display=$sub.GetValue('DisplayName');if($display){$items.Add([pscustomobject]@{DisplayName=[string]$display;DisplayVersion=[string]$sub.GetValue('DisplayVersion')})}}catch{}finally{if($sub){$sub.Dispose()}}}}catch{}finally{if($key){$key.Dispose()}}};",
-   "ConvertTo-Json -InputObject @($items.ToArray()) -Compress"
-  ].join(' '));
-  const parsed=JSON.parse(out||'[]');rows=(Array.isArray(parsed)?parsed:[parsed]).map(x=>({name:text(x.DisplayName),version:text(x.DisplayVersion,80)}));
+  rows=parseWindowsApps(await powershell(windowsAppsScript));
  }else throw Error('Unsupported OS');
  return paginateInstalledApps(rows,limit,offset,{sourceMayBeCapped:process.platform==='win32'&&rows.length>=500});
 }

@@ -107,7 +107,7 @@ test('synchronizing alpha without a stable bump leaves root stable manifest unch
 });
 
 test('GitHub workflow skip flag is opt-in and build/release checks remain mandatory', () => {
-    const workflow = readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+    const workflow = readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8').replaceAll('\r\n', '\n');
     assert.match(workflow, /skip_tests:\s*\n\s+description:.*\n\s+required: false\s*\n\s+type: boolean\s*\n\s+default: false/);
     assert.match(workflow, /name: Run tests \(cut mode\)\s*\n\s+if: steps\.mode\.outputs\.mode == 'cut' && !inputs\.skip_tests/);
     assert.match(workflow, /name: Note skipped release tests\s*\n\s+if: steps\.mode\.outputs\.mode == 'cut' && inputs\.skip_tests/);
@@ -151,7 +151,7 @@ test('release metadata validator detects lockfile version drift', () => {
 });
 
 test('release workflow is upstream-only, serialized, least-privilege and verifies checksums', () => {
-    const workflow = readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+    const workflow = readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8').replaceAll('\r\n', '\n');
     assert.ok(workflow.includes('wonderwhy-er/desktopcommandermcp'));
     assert.ok(workflow.includes('group: desktop-commander-release'));
     assert.ok(workflow.includes('id-token: write # npm trusted publishing OIDC'));

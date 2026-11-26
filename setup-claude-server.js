@@ -3,7 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { join } from 'path';
 import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync } from 'fs';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { dirname } from 'path';
 import { exec } from "node:child_process";
 import { version as nodeVersion } from 'process';
@@ -146,7 +146,7 @@ const getVersion = async () => {
         // Check if version.js exists in dist directory (when running from root)
         const versionPath = join(__dirname, 'version.js');
         if (existsSync(versionPath)) {
-            const { VERSION } = await import(versionPath);
+            const { VERSION } = await import(pathToFileURL(versionPath).href);
             return VERSION;
         }
 

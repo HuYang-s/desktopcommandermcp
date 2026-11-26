@@ -8,7 +8,7 @@ if(!origin||!local||!dir||new URL(local).hostname!=='127.0.0.1')throw Error('Con
 const full=process.env.DC_SMOKE_FULL==='1';
 if(full&&(!['DC_SMOKE_WORKSPACE','DC_SMOKE_ADVANCED','DC_SMOKE_EXTENDED','DC_SMOKE_MANAGED','DC_SMOKE_DESKTOP'].every(k=>process.env[k]==='1')||!process.env.DC_SMOKE_BINARY_FILE))throw Error('Full smoke requires every capability and a synthetic binary fixture');
 const resource=origin+'/mcp',redirect='https://oauth-redirect.googleusercontent.com/r/dc-smoke-fixture';
-const req=(p,o={})=>fetch(local+p,{redirect:'manual',...o,signal:AbortSignal.timeout(10000)});
+const req=(p,o={},timeout=10000)=>fetch(local+p,{redirect:'manual',...o,signal:AbortSignal.timeout(timeout)});
 const form=(p,d,h={})=>req(p,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...h},body:new URLSearchParams(d)});
 assert.equal((await req('/mcp')).status,401);
 const reg=await req('/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({redirect_uris:[redirect],token_endpoint_auth_method:'client_secret_post',grant_types:['authorization_code','refresh_token'],response_types:['code']})});
@@ -24,7 +24,7 @@ try{
  const code=new URL(grant.headers.get('location')).searchParams.get('code');
  const response=await form('/token',{...creds,grant_type:'authorization_code',code,code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(response.status,200);tokens=await response.json();
  const rpc=async(method,params)=>{
-  const r=await req('/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+tokens.access_token},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+  const r=await req('/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+tokens.access_token},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})},method==='tools/call'&&['list_device_processes','list_device_installed_apps'].includes(params.name)?40000:10000);
   assert.equal(r.status,200);return (await r.json()).result;
  };
  const tools=(await rpc('tools/list',{})).tools;

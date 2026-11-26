@@ -1,5 +1,5 @@
 // Fixed diagnostic subprocess. No shell or model-supplied executable.
-import {collectMetrics,listProcesses,listInstalledApps} from './device-diagnostics.mjs';
+import {collectMetrics,collectSystemInventory} from './device-diagnostics.mjs';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 const [task,workspace]=process.argv.slice(2);
@@ -10,7 +10,6 @@ if(task==='performance_sample'){
  for(let i=0;i<5;i++){samples.push(await collectMetrics(workspace));if(i<4)await delay(2000);}
  result={task,samples};
 }else{
- const [metrics,processes,apps]=await Promise.all([collectMetrics(workspace),listProcesses(30),listInstalledApps(100)]);
- result={task,metrics,processes,apps};
+ result={task,...await collectSystemInventory(workspace)};
 }
 process.stdout.write(JSON.stringify(result,null,2)+'\n');

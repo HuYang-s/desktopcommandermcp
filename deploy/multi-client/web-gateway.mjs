@@ -262,7 +262,7 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
         toolName=names.includes(name)?name:'unknown';
         audit('tool_'+toolName,identity.clientId);
       }
-      const upstream=await fetch(backend.url,{method:'POST',headers:{Authorization:'Bearer '+backendToken,'Content-Type':'application/json',Accept:'application/json, text/event-stream','X-DC-OAuth-Client':identity.clientId,'X-DC-Extended':identity.extended?'1':'0','X-DC-Managed':identity.managed?'1':'0','X-DC-Desktop':identity.desktop?'1':'0',...(req.headers['mcp-protocol-version']?{'MCP-Protocol-Version':String(req.headers['mcp-protocol-version'])}:{})},body,signal:AbortSignal.timeout(10000)});
+      const upstream=await fetch(backend.url,{method:'POST',headers:{Authorization:'Bearer '+backendToken,'Content-Type':'application/json',Accept:'application/json, text/event-stream','X-DC-OAuth-Client':identity.clientId,'X-DC-Extended':identity.extended?'1':'0','X-DC-Managed':identity.managed?'1':'0','X-DC-Desktop':identity.desktop?'1':'0',...(req.headers['mcp-protocol-version']?{'MCP-Protocol-Version':String(req.headers['mcp-protocol-version'])}:{})},body,signal:AbortSignal.timeout(['list_device_processes','list_device_installed_apps'].includes(toolName)?35000:10000)});
       res.status(upstream.status);const ct=upstream.headers.get('content-type');if(ct)res.set('Content-Type',ct);
       const response=Buffer.from(await upstream.arrayBuffer());
       outcome=upstream.ok?'http_ok':'http_error';

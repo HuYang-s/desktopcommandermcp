@@ -56,7 +56,9 @@ export function request(url, options = {}) {
     const answer = answerFor(event);
     fs.appendFileSync(log, JSON.stringify({ post: String(url), method: options.method,
       headers: options.headers, event, answer, body }) + '\\n');
-    setImmediate(() => respond(req, answer));
+    // Planned responses must run before accelerated wall-clock deadlines, even on loaded hosts.
+    // A hanging response still waits for the real timeout; destroyed requests never answer.
+    queueMicrotask(() => { if (!req.destroyed) respond(req, answer); });
   };
   return req;
 }

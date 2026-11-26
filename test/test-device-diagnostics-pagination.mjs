@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {parseMacGpuStatistics,listInstalledApps,collectMetrics,paginateInstalledApps} from '../deploy/multi-client/device-diagnostics.mjs';
+import {parseMacGpuStatistics,listInstalledApps,collectMetrics,collectSystemInventory,paginateInstalledApps} from '../deploy/multi-client/device-diagnostics.mjs';
 const fixture=' "PerformanceStatistics" = {"Device Utilization %"=22,"Renderer Utilization %"=20,"Tiler Utilization %"=21,"In use system memory"=1253457920}';
 const [gpu]=parseMacGpuStatistics(fixture);
 assert.equal(gpu.utilizationPercent,22);
@@ -36,6 +36,12 @@ if(['darwin','win32'].includes(process.platform)){
  assert.equal(end.nextOffset,null);assert.equal(end.apps.length,0);
  const m=await collectMetrics(process.cwd());
  assert(Array.isArray(m.gpus));
+ const inventory=await collectSystemInventory(process.cwd());
+ assert.equal(inventory.metrics.platform,process.platform);
+ assert(inventory.processes.processes.length>0&&inventory.processes.processes.length<=30);
+ assert(Array.isArray(inventory.apps.apps)&&inventory.apps.apps.length<=100);
+ assert(inventory.processes.processes.every(p=>Object.keys(p).every(k=>['pid','name','residentBytes','cpuSeconds','cpuPercent'].includes(k))));
+
  if(process.platform==='win32')assert(!first.apps.some(a=>a.name.includes('\ufffd')));
 }
 console.log('PASS GPU fixture, unsupported fields, pagination validation and native diagnostics');

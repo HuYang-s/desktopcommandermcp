@@ -53,7 +53,7 @@ try{
  const origin='https://dc-extended.example',resource=origin+'/mcp',redirect='https://oauth-redirect.googleusercontent.com/r/dc-extended-fixture';
  const router=makeWorkspaceRouter(s,{url:rpc.url,key,test:true},devices);
  let legacy;
- async function connect(extended,optIn=extended){
+ async function connect(extended,consentGranted=extended){
   const state=dirs.oldauth;
   g=await createWebGateway({workspace:dirs.share,publicOrigin:origin,devices,workspaceRouter:router,advanced:true,extended,authorizationDirectory:state,consumePairing:filePairingConsumer(state)});
   const req=(p,o={})=>fetch(g.url+p,{redirect:'manual',...o});
@@ -71,14 +71,14 @@ try{
   const q=new URLSearchParams({client_id:c.client_id,redirect_uri:redirect,response_type:'code',code_challenge:challenge,code_challenge_method:'S256',scope:'mcp',resource});
   const html=await (await req('/authorize?'+q)).text();assert.equal(html.includes('Office 文件的二进制内容'),extended);
   const ticket=html.match(/name="ticket" value="([^"]+)"/)[1],pairing=await mintPairing(state);
-  const consent=await form('/consent',{ticket,pairing,...(optIn?{allow_extended:'yes'}:{})},{Origin:origin});assert.equal(consent.status,303);
+  const consent=await form('/consent',{ticket,pairing,...(consentGranted?{allow_extended:'yes'}:{})},{Origin:origin});assert.equal(consent.status,303);
   const tok=await form('/token',{...creds,grant_type:'authorization_code',code:new URL(consent.headers.get('location')).searchParams.get('code'),code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(tok.status,200);const t=await tok.json();
   const mcp=async(method,params)=>{const r=await req('/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+t.access_token},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});assert.equal(r.status,200);return (await r.json()).result;};
-  assert.equal((await mcp('tools/list',{})).tools.length,optIn?18:13);
+  assert.equal((await mcp('tools/list',{})).tools.length,consentGranted?18:13);
   const tool=(name,args)=>mcp('tools/call',{name,arguments:{device_id:'windows',...args}});
-  const r=await tool('get_device_binary_info',{path:'test.pdf'});assert.equal(!!r.isError,!optIn);
+  const r=await tool('get_device_binary_info',{path:'test.pdf'});assert.equal(!!r.isError,!consentGranted);
   const hidden=await tool('request_device_action',{operation:'copy_binary',source:'test.pdf',path:'bad.pdf',expected_sha256:info.sha256});assert(hidden.isError);
-  if(optIn){
+  if(consentGranted){
    const f=JSON.parse(r.content[0].text);
    const p=JSON.parse((await tool('request_device_binary_copy',{source:'test.pdf',path:'new.pdf',expected_sha256:f.sha256})).content[0].text);
    assert.equal(p.status,'pending_local_approval');

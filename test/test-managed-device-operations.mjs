@@ -47,7 +47,7 @@ try{
  const router=makeWorkspaceRouter(mac,{url:rpc.url,key,test:true},devices);
  const origin='https://dc-managed.example',resource=origin+'/mcp',redirect='https://oauth-redirect.googleusercontent.com/r/dc-managed-fixture';
  let legacy;
- async function connect(managed,optIn){
+ async function connect(managed,consentGranted){
   g=await createWebGateway({workspace:dirs.mac,publicOrigin:origin,devices,workspaceRouter:router,advanced:true,extended:true,managed,authorizationDirectory:dirs.auth,consumePairing:filePairingConsumer(dirs.auth)});
   const req=(p,o={})=>fetch(g.url+p,{redirect:'manual',...o});
   const form=(p,data,h={})=>req(p,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...h},body:new URLSearchParams(data)});
@@ -63,14 +63,14 @@ try{
   const q=new URLSearchParams({client_id:c.client_id,redirect_uri:redirect,response_type:'code',code_challenge:challenge,code_challenge_method:'S256',scope:'mcp',resource});
   const html=await (await req('/authorize?'+q)).text();assert.equal(html.includes('受控任务与跨设备文本复制权限'),managed);
   const ticket=html.match(/name="ticket" value="([^"]+)"/)[1],pairing=await mintPairing(dirs.auth);
-  const consent=await form('/consent',{ticket,pairing,allow_extended:'yes',...(optIn?{allow_managed:'yes'}:{})},{Origin:origin});assert.equal(consent.status,303);
+  const consent=await form('/consent',{ticket,pairing,allow_extended:'yes',...(consentGranted?{allow_managed:'yes'}:{})},{Origin:origin});assert.equal(consent.status,303);
   const tok=await form('/token',{...creds,grant_type:'authorization_code',code:new URL(consent.headers.get('location')).searchParams.get('code'),code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(tok.status,200);const t=await tok.json();
-  assert.equal((await mcp(t.access_token,'tools/list',{})).tools.length,optIn?22:18);
+  assert.equal((await mcp(t.access_token,'tools/list',{})).tools.length,consentGranted?22:18);
   const tool=(name,args)=>mcp(t.access_token,'tools/call',{name,arguments:args});
   const f=await mac.read('fixture.txt');
   const args={source_device_id:'mac',source:'fixture.txt',device_id:'windows',path:'copied.txt',expected_sha256:f.sha256};
-  const copy=await tool('request_cross_device_text_copy',args);assert.equal(!!copy.isError,!optIn);
-  if(optIn){
+  const copy=await tool('request_cross_device_text_copy',args);assert.equal(!!copy.isError,!consentGranted);
+  if(consentGranted){
    const p=JSON.parse(copy.content[0].text);assert.equal(p.status,'pending_local_approval');await assert.rejects(fs.stat(path.join(dirs.win,'copied.txt')));
    assert.equal((await win.inspect(p.requestId)).content,f.text);
    await win.decide(p.requestId,true);assert.equal((await win.read('copied.txt')).sha256,f.sha256);

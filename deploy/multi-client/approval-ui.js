@@ -3,7 +3,7 @@ const secret=location.hash.slice(1);
 history.replaceState(null,'',location.pathname);
 const $=id=>document.getElementById(id);
 let selected=null,cancelSelected=null,filter='pending',busy=false,refreshing=false;
-const labels={pending_local_approval:'待审批',queued:'排队中',running:'运行中',cancel_requested:'取消请求中',execution_uncertain:'执行状态不确定',completed:'已完成',launch_requested:'已请求启动',cancelled:'已取消',denied:'已拒绝',expired:'已过期',failed:'失败',failed_precondition_or_io:'条件或读写失败',timed_out:'超时',output_limit:'输出超限',interrupted_uncertain:'中断，结果待核实'};
+const labels={pending_local_approval:'待审批',queued:'排队中',running:'运行中',cancel_requested:'取消请求中',execution_uncertain:'执行状态不确定',completed:'已完成',launch_requested:'已请求启动',cancelled:'已取消',denied:'已拒绝',expired:'已过期',failed:'失败',failed_precondition_or_io:'条件或读写失败',capture_unavailable:'截图不可用，请检查屏幕录制权限及交互式显示会话',timed_out:'超时',output_limit:'输出超限',interrupted_uncertain:'中断，结果待核实'};
 const status=x=>labels[x]??x;
 const active=x=>['queued','running','cancel_requested','execution_uncertain'].includes(x);
 const cancelable=x=>x.status==='pending_local_approval'||x.operation==='managed_task'&&['queued','running'].includes(x.status);

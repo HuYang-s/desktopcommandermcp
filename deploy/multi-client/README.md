@@ -87,3 +87,8 @@ entry point, then stop only that residual PID if necessary. Back up the
 changed runtime file, restart the dedicated task and confirm its listener,
 then use an authenticated read-only tool to verify service recovery.
 Never terminate unrelated Node or tunnel processes.
+
+A native screen-capture failure now returns `capture_unavailable` instead
+of a generic file-I/O failure. Verify the OS screen-recording permission and
+an interactive display on the target device; a denied capture creates no
+shared file. Never bypass OS permission prompts or expose private screens.

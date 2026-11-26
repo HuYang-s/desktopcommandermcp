@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import {collectMetrics,listProcesses,listInstalledApps} from './device-diagnostics.mjs';
 import {executeManagedTask,managedTasks} from './managed-jobs.mjs';
-import {performDesktopAction,desktopActions} from './desktop-actions.mjs';
+import {performDesktopAction,desktopActions,DesktopCaptureUnavailable} from './desktop-actions.mjs';
 
 const MAX=128*1024, WRITE_MAX=24*1024, TTL=10*60*1000, RETAIN=24*60*60*1000;
 const denied=/^(?:\..*|.*(?:credential|secret|token|password|private[-_]?key).*)$/i;
@@ -407,7 +407,7 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
       result={...result,status:'completed',sha256:sha(data)};
      }
     }
-   }catch{result={...result,status:'failed_precondition_or_io'};}
+   }catch(e){result={...result,status:r.operation==='desktop_action'&&r.action==='capture_primary_screen'&&e instanceof DesktopCaptureUnavailable?'capture_unavailable':'failed_precondition_or_io'};}
    await atomic(record(id,'result'),JSON.stringify(result));await fs.unlink(record(id,'claimed')).catch(()=>{});
    return {requestId:id,status:result.status,sha256:result.sha256};
   }

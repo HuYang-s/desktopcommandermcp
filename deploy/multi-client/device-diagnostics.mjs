@@ -14,7 +14,10 @@ async function fixed(file,args,timeout=4500){
  const {stdout}=await exec(file,args,{timeout,maxBuffer:512*1024,windowsHide:true,encoding:'utf8'});
  return stdout;
 }
-async function powershell(script){return fixed(psExe(),['-NoLogo','-NoProfile','-NonInteractive','-Command',"[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[Console]::OutputEncoding; "+script]);}
+// A cold PowerShell process on a loaded Windows host may take several seconds
+// before executing the fixed diagnostic. Keep it bounded independently of the
+// faster POSIX probes; the private RPC budget must exceed this deadline.
+async function powershell(script){return fixed(psExe(),['-NoLogo','-NoProfile','-NonInteractive','-Command',"[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[Console]::OutputEncoding; "+script],12000);}
 function cpuTicks(){return os.cpus().reduce((a,c)=>{for(const [k,v] of Object.entries(c.times)){a.total+=v;if(k==='idle')a.idle+=v;}return a;},{total:0,idle:0});}
 async function cpuPercent(){const a=cpuTicks();await wait(350);const b=cpuTicks();return b.total>a.total?Math.round(1000*(1-(b.idle-a.idle)/(b.total-a.total)))/10:null;}
 async function memMac(){
@@ -76,7 +79,15 @@ export async function listInstalledApps(limit=50,offset=0){
    try{for(const x of await fs.readdir(base,{withFileTypes:true}))if(x.isDirectory()&&x.name.endsWith('.app'))rows.push({name:text(x.name.slice(0,-4))});}catch{}
   }
  }else if(process.platform==='win32'){
-  const out=await powershell("$roots=@('HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'); Get-ItemProperty $roots -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName} | Select-Object -First 500 DisplayName,DisplayVersion | ConvertTo-Json -Compress");
+  // Use RegistryKey's direct read-only API instead of materializing every
+  // uninstall registration as a PowerShell provider object. Return only names
+  // and versions, stop at the existing 500-registration cap, close every key.
+  const out=await powershell([
+   "$items=New-Object 'System.Collections.Generic.List[object]';",
+   "$roots=@(@{h=[Microsoft.Win32.Registry]::LocalMachine;p='Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'},@{h=[Microsoft.Win32.Registry]::LocalMachine;p='Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall'},@{h=[Microsoft.Win32.Registry]::CurrentUser;p='Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'});",
+   "foreach($root in $roots){if($items.Count -ge 500){break};$key=$null;try{$key=$root.h.OpenSubKey($root.p,$false);if($null -eq $key){continue};foreach($name in $key.GetSubKeyNames()){if($items.Count -ge 500){break};$sub=$null;try{$sub=$key.OpenSubKey($name,$false);if($null -eq $sub){continue};$display=$sub.GetValue('DisplayName');if($display){$items.Add([pscustomobject]@{DisplayName=[string]$display;DisplayVersion=[string]$sub.GetValue('DisplayVersion')})}}catch{}finally{if($sub){$sub.Dispose()}}}}catch{}finally{if($key){$key.Dispose()}}};",
+   "ConvertTo-Json -InputObject @($items.ToArray()) -Compress"
+  ].join(' '));
   const parsed=JSON.parse(out||'[]');rows=(Array.isArray(parsed)?parsed:[parsed]).map(x=>({name:text(x.DisplayName),version:text(x.DisplayVersion,80)}));
  }else throw Error('Unsupported OS');
  return paginateInstalledApps(rows,limit,offset,{sourceMayBeCapped:process.platform==='win32'&&rows.length>=500});

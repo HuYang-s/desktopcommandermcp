@@ -9,5 +9,8 @@ if(task==='performance_sample'){
  const samples=[];
  for(let i=0;i<5;i++){samples.push(await collectMetrics(workspace));if(i<4)await delay(2000);}
  result={task,samples};
-}else result={task,metrics:await collectMetrics(workspace),processes:await listProcesses(30),apps:await listInstalledApps(100)};
+}else{
+ const [metrics,processes,apps]=await Promise.all([collectMetrics(workspace),listProcesses(30),listInstalledApps(100)]);
+ result={task,metrics,processes,apps};
+}
 process.stdout.write(JSON.stringify(result,null,2)+'\n');

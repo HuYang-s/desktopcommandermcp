@@ -39,3 +39,18 @@ Official references:
     node test/test-multi-client.mjs
 
 Uses ephemeral fixture directories/tokens and loopback ports. SDK test clients simulate protocol calls; this is not a test of vendor web accounts.
+
+### Connector regression suite (macOS / Windows)
+
+Run `npm run test:connectors` after installing dependencies. This builds the
+worker and runs the dedicated connector fixtures that the upstream .js-only
+test runner does not discover. Browser and official tunnel-binary fixtures are
+reported as not run unless explicitly enabled. For browser verification use
+`npm run test:connectors -- --browser` (Puppeteer Chrome or set the absolute
+`DC_BROWSER_EXECUTABLE` path). For the official client health probes use
+`npm run test:connectors -- --tunnel /absolute/path/to/tunnel-client`.
+Both options may be combined. Native diagnostics require macOS or Windows.
+The dedicated GitHub Actions workflow runs the browser suite on both platforms;
+official tunnel binary fixtures and real vendor accounts require separate
+acceptance testing. Installed-app pagination returns at most 500 accessible
+registrations and reports potentially capped inventories.

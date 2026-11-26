@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {parseMacGpuStatistics,listInstalledApps,collectMetrics} from '../deploy/multi-client/device-diagnostics.mjs';
+import {parseMacGpuStatistics,listInstalledApps,collectMetrics,paginateInstalledApps} from '../deploy/multi-client/device-diagnostics.mjs';
 const fixture=' "PerformanceStatistics" = {"Device Utilization %"=22,"Renderer Utilization %"=20,"Tiler Utilization %"=21,"In use system memory"=1253457920}';
 const [gpu]=parseMacGpuStatistics(fixture);
 assert.equal(gpu.utilizationPercent,22);
@@ -10,6 +10,17 @@ assert.equal(gpu.temperatureC,null);
 assert.equal(gpu.powerW,null);
 assert.equal(parseMacGpuStatistics('unrelated')[0],undefined);
 assert.equal(parseMacGpuStatistics(' "PerformanceStatistics" = {"Device Utilization %"=101}').length,0);
+const inventory=Array.from({length:530},(_,i)=>({name:'App '+String(i).padStart(3,'0')}));
+const last=paginateInstalledApps(inventory,10,495);
+assert.equal(last.apps.length,5);
+assert.equal(last.nextOffset,null);
+assert.equal(last.observedTotal,500);
+assert.equal(last.sourceMayBeCapped,true);
+assert.equal(paginateInstalledApps(inventory,10,500).apps.length,0);
+const tied=[{name:'Same',version:'2'},{name:'Same',version:'1'},{name:'A|B',version:'C'},{name:'A',version:'B|C'}];
+assert.deepEqual(paginateInstalledApps(tied,10).apps,paginateInstalledApps([...tied].reverse(),10).apps);
+assert.equal(paginateInstalledApps(tied,10).apps.length,4);
+assert.throws(()=>paginateInstalledApps([],10,501));
 await assert.rejects(listInstalledApps(10,-1));
 await assert.rejects(listInstalledApps(101,0));
 if(['darwin','win32'].includes(process.platform)){

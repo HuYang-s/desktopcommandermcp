@@ -56,7 +56,7 @@ try{
  assert.equal(reg.status,201);const c=await reg.json(),creds={client_id:c.client_id,client_secret:c.client_secret};
  const verifier=randomBytes(32).toString('base64url'),challenge=createHash('sha256').update(verifier).digest('base64url');
  const q=new URLSearchParams({client_id:c.client_id,redirect_uri:redirect,response_type:'code',code_challenge:challenge,code_challenge_method:'S256',scope:'mcp',resource});
- const html=await (await req('/authorize?'+q)).text();assert(html.includes('目标电脑本地确认'));
+ const html=await (await req('/authorize?'+q)).text();assert(html.includes('目标电脑本地确认或由该电脑所有者预授权'));
  const ticket=html.match(/name="ticket" value="([^"]+)"/)[1],pairing=await mintPairing(dirs.auth);
  const consent=await form('/consent',{ticket,pairing},{Origin:origin});assert.equal(consent.status,303);
  const token=await form('/token',{...creds,grant_type:'authorization_code',code:new URL(consent.headers.get('location')).searchParams.get('code'),code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(token.status,200);const tokens=await token.json();

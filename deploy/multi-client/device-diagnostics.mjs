@@ -79,7 +79,18 @@ export async function listInstalledApps(limit=50,offset=0){
   const out=await powershell("$roots=@('HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'); Get-ItemProperty $roots -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName} | Select-Object -First 500 DisplayName,DisplayVersion | ConvertTo-Json -Compress");
   const parsed=JSON.parse(out||'[]');rows=(Array.isArray(parsed)?parsed:[parsed]).map(x=>({name:text(x.DisplayName),version:text(x.DisplayVersion,80)}));
  }else throw Error('Unsupported OS');
- const unique=[...new Map(rows.filter(x=>x.name).map(x=>[x.name.toLowerCase()+'|'+(x.version??''),x])).values()].sort((a,b)=>a.name.localeCompare(b.name));
- const end=Math.min(offset+limit,unique.length);
- return {apps:unique.slice(offset,end),offset,limit,observedTotal:unique.length,nextOffset:end<unique.length?end:null,truncated:end<unique.length,sourceMayBeCapped:process.platform==='win32'&&rows.length>=500,note:'Registered applications only, not a complete software inventory; no installation paths or product keys. Pages are fresh sorted snapshots; installations may change between calls.'};
+ return paginateInstalledApps(rows,limit,offset,{sourceMayBeCapped:process.platform==='win32'&&rows.length>=500});
+}
+
+// Keep the returned cursor within the public schema's 0-500 range even if a
+// device has more than 500 distinct registrations. A capped inventory is
+// explicitly marked; observedTotal counts the accessible snapshot, not all apps.
+export function paginateInstalledApps(rows,limit=50,offset=0,{sourceMayBeCapped=false}={}){
+ if(!Number.isInteger(offset)||offset<0||offset>500)throw Error('offset must be 0-500');
+ if(!Number.isInteger(limit)||limit<1||limit>100)throw Error('limit must be 1-100');
+ const compare=(a,b)=>a<b?-1:a>b?1:0;
+ const unique=[...new Map(rows.filter(x=>x.name).map(x=>[JSON.stringify([x.name.toLowerCase(),x.version??'']),x])).values()].sort((a,b)=>a.name.localeCompare(b.name)||compare(a.name,b.name)||compare(a.version??'',b.version??''));
+ const visible=unique.slice(0,500);
+ const end=Math.min(offset+limit,visible.length);
+ return {apps:visible.slice(offset,end),offset,limit,observedTotal:visible.length,nextOffset:end<visible.length?end:null,truncated:end<visible.length,sourceMayBeCapped:sourceMayBeCapped||unique.length>500,note:'Registered applications only, not a complete software inventory; at most 500 accessible registrations; no installation paths or product keys. Pages are fresh sorted snapshots; installations may change between calls.'};
 }

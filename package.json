@@ -47,6 +47,7 @@
     "test": "npm run build && node test/run-all-tests.js",
     "test:changed": "npm run build && node test/run-all-tests.js --no-build --changed",
     "test:ci": "npm run build && node test/run-ci.js",
+    "test:connectors": "npm run build && node test/run-connectors.mjs",
     "build:coverage": "npm run build && tsc -p tsconfig.coverage.json && node test/map-copied-scripts.js",
     "test:coverage": "npm run build:coverage && node test/run-coverage.js",
     "test:integration": "npm run build && node test/integration/run-all-integration-tests.js",

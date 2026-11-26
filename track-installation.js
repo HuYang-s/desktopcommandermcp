@@ -379,8 +379,12 @@ async function main() {
     }
 }
 
-// Only run if this script is executed directly (not imported)
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Only run if this script is executed directly (not imported). Compare
+// filesystem paths rather than constructing a file URL: Windows URLs use
+// file:///C:/... while process.argv[1] is C:\... .
+const isMainModule = Boolean(process.argv[1]) &&
+    path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1]);
+if (isMainModule) {
     main();
 }
 

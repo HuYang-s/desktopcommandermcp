@@ -57,5 +57,18 @@ function answersAsPowerShell(shell, program) {
   return true;
 }
 
-/** Git for Windows' bash, by its full path: bash.exe on PATH can be WSL's */
-export const GIT_BASH = path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'bin', 'bash.exe');
+/** Git Bash must be from Git for Windows, not the WSL system launcher.
+ * Resolve the installed git.exe first, including portable installations.
+ */
+const defaultGitBash = path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'bin', 'bash.exe');
+function findGitBash() {
+  if (process.platform !== 'win32') return defaultGitBash;
+  const git = resolveShellPath('git.exe');
+  const candidates = [
+    ...(git ? [path.join(path.dirname(git), '..', 'bin', 'bash.exe')] : []),
+    defaultGitBash,
+    ...(process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, 'Programs', 'Git', 'bin', 'bash.exe')] : []),
+  ];
+  return candidates.find(candidate => resolveShellPath(candidate)) ?? defaultGitBash;
+}
+export const GIT_BASH = findGitBash();

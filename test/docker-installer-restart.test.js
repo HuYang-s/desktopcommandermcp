@@ -143,7 +143,12 @@ try {
   }
 } finally {
   for (const child of standIns) if (isRunning(child.pid)) child.kill();
-  await waitForExit(standInPids);
-  rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  // Await our child handles as well as OS PID disappearance. Windows can
+  // retain the executable mapping until libuv observes the child exit.
+  await Promise.all(standIns.map(child => child.exitCode !== null || child.signalCode !== null
+    ? Promise.resolve() : once(child, 'exit')));
+  const remaining = await waitForExit(standInPids);
+  check('all owned stand-ins exited before cleanup', remaining.length === 0, remaining.join(', '));
+  rmSync(temp, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 }
 process.exitCode = failed ? 1 : 0;

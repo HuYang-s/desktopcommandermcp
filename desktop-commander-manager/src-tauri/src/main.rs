@@ -247,7 +247,6 @@ fn main() {
                 return Ok(());
             }
             manager::launch_supervisor(app.handle().clone());
-            #[cfg(target_os = "windows")]
             {
                 let args = std::env::args().collect::<Vec<_>>();
                 if let Some(id) = args.windows(2).find(|w| w[0] == "--resume-profile").map(|w| w[1].clone()) {

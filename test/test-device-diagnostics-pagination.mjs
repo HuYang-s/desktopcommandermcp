@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
-import {parseMacGpuStatistics,listInstalledApps,collectMetrics,collectSystemInventory,paginateInstalledApps} from '../deploy/multi-client/device-diagnostics.mjs';
+import {parseMacGpuStatistics,listInstalledApps,collectMetrics,collectSystemInventory,paginateInstalledApps,DiagnosticDeadlineError,retryInventoryDeadline} from '../deploy/multi-client/device-diagnostics.mjs';
+let attempts=0;
+assert.equal(await retryInventoryDeadline(async()=>{if(++attempts===1)throw new DiagnosticDeadlineError();return 'synthetic';}),'synthetic');
+assert.equal(attempts,2);
+attempts=0;
+await assert.rejects(retryInventoryDeadline(async()=>{attempts++;throw new DiagnosticDeadlineError();}),DiagnosticDeadlineError);
+assert.equal(attempts,2);
+attempts=0;
+await assert.rejects(retryInventoryDeadline(async()=>{attempts++;throw Error('invalid output');}),/invalid output/);
+assert.equal(attempts,1);
 const fixture=' "PerformanceStatistics" = {"Device Utilization %"=22,"Renderer Utilization %"=20,"Tiler Utilization %"=21,"In use system memory"=1253457920}';
 const [gpu]=parseMacGpuStatistics(fixture);
 assert.equal(gpu.utilizationPercent,22);

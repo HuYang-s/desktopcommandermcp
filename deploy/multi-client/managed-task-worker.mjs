@@ -1,5 +1,5 @@
 // Fixed diagnostic subprocess. No shell or model-supplied executable.
-import {collectMetrics,collectSystemInventory} from './device-diagnostics.mjs';
+import {collectMetrics,collectSystemInventory,DiagnosticDeadlineError} from './device-diagnostics.mjs';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 const [task,workspace]=process.argv.slice(2);
@@ -10,6 +10,6 @@ if(task==='performance_sample'){
  for(let i=0;i<5;i++){samples.push(await collectMetrics(workspace));if(i<4)await delay(2000);}
  result={task,samples};
 }else{
- result={task,...await collectSystemInventory(workspace)};
+ try{result={task,...await collectSystemInventory(workspace)};}catch(error){if(error instanceof DiagnosticDeadlineError)process.exit(75);throw error;}
 }
 process.stdout.write(JSON.stringify(result,null,2)+'\n');

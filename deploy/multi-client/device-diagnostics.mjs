@@ -9,11 +9,28 @@ const exec=promisify(execFile);
 const text=(v,n=160)=>String(v??'').replace(/[\x00-\x1f\x7f]/g,' ').slice(0,n);
 const num=v=>v===null||v===undefined||v===''?null:Number.isFinite(Number(v))?Math.max(0,Number(v)):null;
 export const WINDOWS_DIAGNOSTIC_TIMEOUT_MS=25000;
+export class DiagnosticDeadlineError extends Error {
+ constructor(){super('Fixed diagnostic deadline exceeded');this.name='DiagnosticDeadlineError';}
+}
+// A single retry of a read-only, fixed inventory probe is safe. Do not retry
+// malformed results, permission failures, or arbitrary command execution.
+export async function retryInventoryDeadline(probe){
+ try{return await probe();}catch(error){
+  if(!(error instanceof DiagnosticDeadlineError))throw error;
+  return probe();
+ }
+}
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const psExe=()=>path.join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
 async function fixed(file,args,timeout=4500){
- const {stdout}=await exec(file,args,{timeout,maxBuffer:512*1024,windowsHide:true,encoding:'utf8'});
- return stdout;
+ try{
+  const {stdout}=await exec(file,args,{timeout,maxBuffer:512*1024,windowsHide:true,encoding:'utf8'});
+  return stdout;
+ }catch(error){
+  // Node marks its deadline termination as killed. Buffer and spawn errors are not retryable.
+  if(error.killed===true&&error.code===null)throw new DiagnosticDeadlineError();
+  throw error;
+ }
 }
 // A cold PowerShell process on a loaded Windows host may take several seconds
 // before executing the fixed diagnostic. Keep it bounded independently of the
@@ -68,8 +85,8 @@ export async function collectMetrics(workspace){
 // Protected or exited processes may not expose CPU time; preserve null rather than aborting the report.
 const windowsProcessesScript=[
   "$items=New-Object 'System.Collections.Generic.List[object]';",
-  "foreach($p in [System.Diagnostics.Process]::GetProcesses()){try{$name=$p.ProcessName;$id=$p.Id;$rss=$p.WorkingSet64;$cpu=$null;try{$cpu=$p.TotalProcessorTime.TotalSeconds}catch{};$items.Add([pscustomobject]@{Id=$id;ProcessName=$name;WorkingSet64=$rss;CPU=$cpu})}catch{}finally{$p.Dispose()}};",
-  "ConvertTo-Json -InputObject @($items | Sort-Object WorkingSet64 -Descending | Select-Object -First 50) -Compress"
+  "foreach($p in [System.Diagnostics.Process]::GetProcesses()){try{$name=$p.ProcessName;$id=$p.Id;$rss=$p.WorkingSet64;$items.Add([pscustomobject]@{Id=$id;ProcessName=$name;WorkingSet64=$rss;CPU=$null})}catch{}finally{$p.Dispose()}};",
+  "$top=@($items | Sort-Object WorkingSet64 -Descending | Select-Object -First 50); foreach($row in $top){$p=$null;try{$p=[System.Diagnostics.Process]::GetProcessById($row.Id);$row.CPU=$p.TotalProcessorTime.TotalSeconds}catch{}finally{if($p){$p.Dispose()}}}; ConvertTo-Json -InputObject $top -Compress"
 ].join(' ');
 const windowsAppsScript=[
    "$items=New-Object 'System.Collections.Generic.List[object]';",
@@ -97,7 +114,7 @@ export async function collectSystemInventory(workspace){
   return {metrics,processes,apps};
  }
  const command="$processJson=& { "+windowsProcessesScript+" }; $appsJson=& { "+windowsAppsScript+" }; ";
- const raw=await powershell(command+" Write-Output ('{\"processes\":'+$processJson+',\"apps\":'+$appsJson+'}')");
+ const raw=await retryInventoryDeadline(()=>powershell(command+" Write-Output ('{\"processes\":'+$processJson+',\"apps\":'+$appsJson+'}')"));
  const parsed=JSON.parse(raw);
  if(!Array.isArray(parsed.processes)||!Array.isArray(parsed.apps))throw Error('Invalid inventory output');
  const rows=parseWindowsApps(JSON.stringify(parsed.apps));

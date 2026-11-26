@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 const MAX=128*1024;
 const entry=fileURLToPath(new URL('./managed-task-worker.mjs',import.meta.url));
 export const managedTasks=['performance_sample','system_inventory'];
-export async function executeManagedTask({task,workspace,cancelled,timeoutMs=45000}){
+export async function executeManagedTask({task,workspace,cancelled,timeoutMs=(process.platform==='win32'&&task==='system_inventory'?65000:45000)}){
  if(!managedTasks.includes(task)||!path.isAbsolute(workspace))throw Error('Invalid task');
  if(await cancelled())return {status:'cancelled'};
  const env={};for(const k of ['SystemRoot','WINDIR','ProgramFiles','ProgramFiles(x86)','TEMP','TMP','TMPDIR','HOME','USERPROFILE','LANG'])if(process.env[k])env[k]=process.env[k];
@@ -25,6 +25,7 @@ export async function executeManagedTask({task,workspace,cancelled,timeoutMs=450
  try{code=await new Promise(resolve=>{child.once('error',()=>resolve(null));child.once('close',resolve);});}
  finally{finished=true;clearTimeout(deadline);clearTimeout(killTimer);clearInterval(poll);}
  if(reason)return {status:reason};
+ if(code===75)return {status:'timed_out'};
  if(code!==0)return {status:'failed'};
  const data=Buffer.concat(output);
  try{const parsed=JSON.parse(data.toString('utf8'));if(parsed.task!==task)throw Error('Unexpected task output');}catch{return {status:'failed'};}

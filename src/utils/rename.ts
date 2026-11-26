@@ -15,7 +15,7 @@ import { logger } from './logger.js';
  */
 
 const WINDOWS_TRANSIENT_RENAME_ERRORS = new Set(['EPERM', 'EACCES', 'EBUSY']);
-const RENAME_RETRY_BUDGET_MS = 5_000;
+const RENAME_RETRY_BUDGET_MS = 15_000;
 
 export async function renameWithRetry(from: string, to: string): Promise<void> {
   const deadline = Date.now() + RENAME_RETRY_BUDGET_MS;
@@ -27,7 +27,12 @@ export async function renameWithRetry(from: string, to: string): Promise<void> {
       const transient = os.platform() === 'win32' && WINDOWS_TRANSIENT_RENAME_ERRORS.has(error?.code)
         && !(await cannotBeReplaced(to));
       if (!transient || Date.now() >= deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, Math.min(10 * attempt, 100)));
+      // A fixed backoff can synchronize with a fast reader loop (notably on
+      // Windows, where open read handles block replacement). Jitter breaks
+      // that phase lock so a retry can land in the short gap between reads.
+      const backoffMs = Math.min(10 * attempt, 100);
+      const jitterMs = Math.floor(Math.random() * 31);
+      await new Promise((resolve) => setTimeout(resolve, backoffMs + jitterMs));
     }
   }
 }

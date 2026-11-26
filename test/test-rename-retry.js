@@ -19,13 +19,13 @@ const isWindows = process.platform === 'win32';
 // The holder keeps the file open until the test kills it (long past any run),
 // so the test, not a timer in the holder, decides when it lets go
 const HOLD_MS = 60_000;
-// renameWithRetry retries for up to 5 s (rename.ts). The holder lets go this
+// renameWithRetry retries for up to 15 s (rename.ts). The holder lets go this
 // long after it starts, so the retries must wait that out, with the rest of
 // the 5 s to spare on a loaded machine
 const RELEASE_AFTER_MS = 300;
-// The retries last up to 5 s; failing at once takes milliseconds. Half the
+// The retries last up to 15 s; failing at once takes milliseconds. Half the
 // retry budget still tells the two apart on a loaded machine
-const FAIL_AT_ONCE_MS = 2500;
+const FAIL_AT_ONCE_MS = 7500;
 
 async function testRenameWhileHeldOpen(dir) {
   console.log('\nTest 1: Rename a file another process holds open');

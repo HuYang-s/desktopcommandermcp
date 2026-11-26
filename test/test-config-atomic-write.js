@@ -13,7 +13,7 @@ const WRITES = 20;
 // Windows may briefly lock a file while the reader has it open. Keep the
 // 20 large writes and zero-malformed-snapshot assertion, but avoid busy-loop
 // starvation and give the native filesystem a bounded platform budget.
-const TIMEOUT_MS = process.platform === 'win32' ? 60_000 : 10_000;
+const TIMEOUT_MS = process.platform === 'win32' ? 90_000 : 10_000;
 
 async function writer() {
   const { configManager } = await import('../dist/config-manager.js');
@@ -33,16 +33,22 @@ async function parent() {
   const child = fork(TEST_FILE, [], { env: { ...process.env, HOME: home, USERPROFILE: home, DC_ATOMIC_WORKER: '1' }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   const exited = once(child, 'exit');
   let done = false, parseFailures = 0, reads = 0, writes = 0;
+  let childExit = null;
+  child.on('exit', (code, signal) => { childExit = { code, signal }; });
   const started = Date.now();
   child.on('message', (m) => { if (m.type === 'done') done = true; else if (m.type === 'progress') writes = m.writes; });
   const deadline = Date.now() + TIMEOUT_MS;
   try {
-    while (!done && Date.now() < deadline) {
+    while (!done && !childExit && Date.now() < deadline) {
       try { JSON.parse(readFileSync(configPath, 'utf8')); } catch { parseFailures++; }
       reads++;
       await new Promise((resolve) => process.platform === 'win32' ? setTimeout(resolve, 5) : setImmediate(resolve));
     }
-    assert.equal(done, true, `writer should finish (${writes}/${WRITES} writes, ${reads} reads, ${Date.now() - started} ms)`);
+    const completionMessage = childExit
+      ? 'writer exited before completion (code=' + childExit.code + ', signal=' + childExit.signal
+        + ', ' + writes + '/' + WRITES + ' writes, ' + reads + ' reads, ' + (Date.now() - started) + ' ms)'
+      : 'writer should finish (' + writes + '/' + WRITES + ' writes, ' + reads + ' reads, ' + (Date.now() - started) + ' ms)';
+    assert.equal(done, true, completionMessage);
     assert.equal(writes, WRITES, 'every write must finish');
     assert.ok(reads >= WRITES, 'reader must observe concurrent snapshots');
     assert.equal(parseFailures, 0, `reader observed ${parseFailures} malformed config snapshots across ${reads} reads`);

@@ -41,8 +41,15 @@ test('the unit checkout keeps the history needed by changed:A..B', () => {
     const shallow = path.join(root, 'shallow');
     git(root, 'clone', '--quiet', '--depth=1', originUrl, shallow);
     assert.equal(git(shallow, 'rev-parse', '--is-shallow-repository'), 'true');
-    assert.throws(() => changedFiles({ root: shallow, from, to }), /bad object|bad revision|unknown revision/i,
-      'the default depth-one checkout cannot compare A..B');
+    assert.throws(() => changedFiles({ root: shallow, from, to }), (error) => {
+      // Node's execFileSync formats Git stderr differently across platforms.
+      const detail = [
+        error?.message,
+        Buffer.isBuffer(error?.stderr) ? error.stderr.toString('utf8') : error?.stderr,
+        Buffer.isBuffer(error?.stdout) ? error.stdout.toString('utf8') : error?.stdout,
+      ].filter(Boolean).join('\n');
+      return /bad object|bad revision|unknown revision/i.test(detail);
+    }, 'the default depth-one checkout cannot compare A..B');
 
     const full = path.join(root, 'full');
     git(root, 'clone', '--quiet', originUrl, full);

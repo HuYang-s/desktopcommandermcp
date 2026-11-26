@@ -45,7 +45,24 @@ try{
    const marker='DC_SOAK_'+cycles;
    await call('write_file',{path:file,mode:'rewrite',content:marker+'\n'});
    assert.match(answerText(await call('read_file',{path:file})),new RegExp(marker));
-   assert.match(answerText(await call('start_process',{command:'echo DC_SOAK_PROCESS_OK',timeout_ms:3000})),/DC_SOAK_PROCESS_OK/);
+   // start_process may return before the command exits (especially on a
+   // busy Windows host). Require both its actual output and clean exit.
+   const started=await call('start_process',{command:'echo DC_SOAK_PROCESS_OK',timeout_ms:100});
+   const pid=started.structuredContent?.pid ?? Number(/Process started with PID (\d+)/.exec(answerText(started))?.[1]);
+   assert(Number.isSafeInteger(pid)&&pid>0,'terminal process did not start');
+   let processOutput=answerText(started), completed=false;
+   const terminalDeadline=Date.now()+20000;
+   do {
+     const result=await call('read_process_output',{pid,offset:-30,length:30,timeout_ms:1000});
+     processOutput+='\n'+answerText(result);
+     if (/Process completed with (?:exit code|signal) /.test(processOutput)) {
+       assert.match(processOutput,/Process completed with exit code 0(?:\s|$)/);
+       completed=true;break;
+     }
+     await delay(100);
+   } while(Date.now()<terminalDeadline);
+   assert(completed,'terminal process did not complete within 20 seconds');
+   assert.match(processOutput,/DC_SOAK_PROCESS_OK/);
    const search=readSearchAnswer(await call('start_search',{path:file,pattern:marker,searchType:'content',contextLines:0}));
    assert(search.sessionId);
    let final=search;

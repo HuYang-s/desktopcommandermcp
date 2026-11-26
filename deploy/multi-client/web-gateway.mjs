@@ -247,23 +247,39 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
     if(req.method!=='POST')return res.status(405).set('Allow','POST').end();
     if(!req.is('application/json'))return res.status(415).json({error:'json_required'});
     if(active>=8)return res.status(429).json({error:'busy'});active++;
+    const started=performance.now();let operationName='invalid_request',toolName, outcome='invalid_request';
     try{
       const chunks=[];let bytes=0;for await(const c of req){bytes+=c.length;if(bytes>65536)return res.status(413).json({error:'request_too_large'});chunks.push(c);}
       const body=Buffer.concat(chunks);
       let operation;try{operation=JSON.parse(body.toString('utf8'));}catch{return res.status(400).json({error:'invalid_json'});}
       if(!operation||Array.isArray(operation)||typeof operation!=='object')return res.status(400).json({error:'invalid_request'});
       const method=['initialize','notifications/initialized','tools/list','tools/call','ping'].includes(operation.method)?operation.method:'other';
+      operationName=method;
       audit('mcp_'+method,identity.clientId);
       if(method==='tools/call'){
         const name=operation.params?.name;
         const names=['list_workspace_directory','read_workspace_text','list_connected_devices','get_device_system_info','list_device_workspace','read_device_workspace_text','search_device_workspace_text','request_device_text_write','get_device_operation_status','get_device_live_metrics','list_device_processes','list_device_installed_apps','request_device_action','get_device_binary_info','read_device_binary_chunk','cancel_device_operation','list_device_operation_history','request_device_binary_copy','request_device_managed_task','get_device_managed_task_status','cancel_device_managed_task','request_cross_device_text_copy','request_device_desktop_action'];
-        audit('tool_'+(names.includes(name)?name:'unknown'),identity.clientId);
+        toolName=names.includes(name)?name:'unknown';
+        audit('tool_'+toolName,identity.clientId);
       }
       const upstream=await fetch(backend.url,{method:'POST',headers:{Authorization:'Bearer '+backendToken,'Content-Type':'application/json',Accept:'application/json, text/event-stream','X-DC-OAuth-Client':identity.clientId,'X-DC-Extended':identity.extended?'1':'0','X-DC-Managed':identity.managed?'1':'0','X-DC-Desktop':identity.desktop?'1':'0',...(req.headers['mcp-protocol-version']?{'MCP-Protocol-Version':String(req.headers['mcp-protocol-version'])}:{})},body,signal:AbortSignal.timeout(10000)});
       res.status(upstream.status);const ct=upstream.headers.get('content-type');if(ct)res.set('Content-Type',ct);
-      res.send(Buffer.from(await upstream.arrayBuffer()));
-    }catch{if(!res.headersSent)res.status(502).json({error:'gateway_unavailable'});else res.end();}
-    finally{active--;}
+      const response=Buffer.from(await upstream.arrayBuffer());
+      outcome=upstream.ok?'http_ok':'http_error';
+      if(upstream.ok&&ct?.includes('application/json')){
+        try{
+          const decoded=JSON.parse(response.toString('utf8'));
+          if(decoded?.error||decoded?.result?.isError===true)outcome='rpc_error';
+        }catch{outcome='invalid_response';}
+      }
+      res.send(response);
+    }catch(e){outcome=e?.name==='TimeoutError'?'upstream_timeout':'gateway_unavailable';if(!res.headersSent)res.status(502).json({error:'gateway_unavailable'});else res.end();}
+    finally{
+      active--;
+      // Keep only bounded labels and duration. Never log arguments, results,
+      // tokens or request IDs. The status is transport status, not task completion.
+      audit('mcp_request_finished',identity.clientId,{method:operationName,...(toolName?{tool:toolName}:{}),outcome,httpStatus:res.statusCode,durationMs:Math.round(performance.now()-started)});
+    }
   });
   app.use((_req,res)=>res.status(404).json({error:'not_found'}));
   app.use((_err,_req,res,_next)=>res.status(400).json({error:'invalid_request'}));
@@ -305,7 +321,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
     if(managed&&!extended)throw Error("Managed operations require extended mode");
     const desktop=process.env.DC_DESKTOP_DEVICE_OPS==="1";
     if(desktop&&!managed)throw Error("Desktop operations require managed mode");
-    const gateway=await createWebGateway({workspace,publicOrigin,port,devices,workspaceRouter,advanced,extended,managed,desktop,authorizationDirectory:directory,consumePairing:filePairingConsumer(directory),audit:(event,client)=>console.error(JSON.stringify({time:new Date().toISOString(),event,client}))});
+    const gateway=await createWebGateway({workspace,publicOrigin,port,devices,workspaceRouter,advanced,extended,managed,desktop,authorizationDirectory:directory,consumePairing:filePairingConsumer(directory),audit:(event,client,details)=>console.error(JSON.stringify({time:new Date().toISOString(),event,client,...details}))});
     console.error('Web MCP origin configured: '+gateway.resource+' (loopback listener only)');
     for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void (async()=>{if(timer)clearInterval(timer);await worker?.close();await gateway.close();if(receiver)await receiver.close();process.exit(0);})());
   }

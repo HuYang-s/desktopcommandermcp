@@ -54,3 +54,8 @@ The dedicated GitHub Actions workflow runs the browser suite on both platforms;
 official tunnel binary fixtures and real vendor accounts require separate
 acceptance testing. Installed-app pagination returns at most 500 accessible
 registrations and reports potentially capped inventories.
+
+Web gateway request-completion audit records include an allowlisted method/tool,
+HTTP status, elapsed milliseconds and a transport/RPC outcome classification.
+They exclude tool arguments, file contents, tokens and request IDs. A successful
+RPC is not evidence that an asynchronous job has completed; query its status.

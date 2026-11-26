@@ -10,7 +10,7 @@ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'dc-web-test-'));
 const workspace=path.join(dir,'share'),state=path.join(dir,'state');
 await fs.mkdir(workspace);await fs.writeFile(path.join(workspace,'demo.txt'),'web fixture');await fs.writeFile(path.join(dir,'outside.txt'),'not shared');
 const origin='https://dc-fixture.example',resource=origin+'/mcp',audit=[];
-const g=await createWebGateway({workspace,publicOrigin:origin,consumePairing:filePairingConsumer(state),audit:(event,client)=>audit.push({event,client})});
+const g=await createWebGateway({workspace,publicOrigin:origin,consumePairing:filePairingConsumer(state),audit:(event,client,details)=>audit.push({event,client,details})});
 const get=(p,options={})=>fetch(g.url+p,{redirect:'manual',...options});
 const form=(p,data,headers={})=>get(p,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...headers},body:new URLSearchParams(data)});
 const register=async redirect=>get('/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({redirect_uris:[redirect],token_endpoint_auth_method:'client_secret_post',grant_types:['authorization_code','refresh_token'],response_types:['code']})});
@@ -79,4 +79,11 @@ try {
  assert.equal((await request(a.next.access_token)).status,401);assert.equal((await request(b.next.access_token)).status,200);
  assert.equal((await exchange(a.c,{grant_type:'refresh_token',refresh_token:a.tokens.refresh_token,resource})).status,400);
  assert(audit.some(x=>x.event==='grant_revoked'));assert(audit.some(x=>x.event==='refresh_rejected'));assert(audit.some(x=>x.event==='token_refreshed'));pass('cross-client isolation and grant-wide revocation');
+ const completions=audit.filter(x=>x.event==='mcp_request_finished').map(x=>x.details);
+ assert(completions.some(x=>x.tool==='read_workspace_text'&&x.outcome==='http_ok'));
+ assert(completions.some(x=>x.tool==='read_workspace_text'&&x.outcome==='rpc_error'));
+ assert(completions.every(x=>Number.isInteger(x.durationMs)&&x.durationMs>=0&&Number.isInteger(x.httpStatus)));
+ assert(!JSON.stringify(completions).includes('demo.txt'));
+ assert(!JSON.stringify(completions).includes('web fixture'));
+ pass('sanitized gateway completion and latency telemetry');
 }finally{await g.close();await fs.rm(dir,{recursive:true,force:true});}

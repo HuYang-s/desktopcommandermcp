@@ -121,6 +121,20 @@ test('GitHub workflow skip flag is opt-in and build/release checks remain mandat
     assert.doesNotMatch(workflow, /Current version .* is a pre-release; set a stable version first/);
 });
 
+test('release metadata validator accepts Windows CRLF without accepting version drift', () => {
+    const tmp = fixture('0.3.2-alpha.3');
+    try {
+        sync(tmp, '--bump');
+        const source = path.join(tmp, 'src/version.ts');
+        writeFileSync(source, "export const VERSION = '0.3.2';\r\n");
+        assert.equal(validateReleaseVersion(tmp, '0.3.2').version, '0.3.2');
+        writeFileSync(source, "export const VERSION = '9.9.9';\r\n");
+        assert.throws(() => validateReleaseVersion(tmp), /src\/version.ts version mismatch/);
+    } finally {
+        rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
 test('release metadata validator detects lockfile version drift', () => {
     const tmp = fixture('0.3.2-alpha.3');
     try {

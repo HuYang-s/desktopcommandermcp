@@ -72,7 +72,8 @@
     "count-tokens": "npm run build && node scripts/count-tokens.js",
     "count-tokens:json": "npm run build && node scripts/count-tokens.js --json",
     "device:start:local": "npm run build && DC_ENV=development MCP_SERVER_URL=http://mcp.localhost:3007 npm run device:start:dev",
-    "validate:release-version": "node scripts/validate-release-version.cjs"
+    "validate:release-version": "node scripts/validate-release-version.cjs",
+    "verify:npm-package": "node scripts/verify-npm-package.mjs"
   },
   "publishConfig": {
     "access": "public"
@@ -110,7 +111,7 @@
     "@tiptap/starter-kit": "^3.31.4",
     "@vscode/ripgrep": "^1.15.9",
     "cross-fetch": "^4.1.0",
-    "exceljs": "^4.4.0",
+    "exceljs": "4.4.0",
     "express": "5.2.1",
     "fastest-levenshtein": "^1.0.16",
     "glob": "14.0.6",
@@ -166,5 +167,8 @@
     },
     "proxy-addr": "^2.0.8",
     "argparse": "^2.0.1"
-  }
+  },
+  "bundleDependencies": [
+    "exceljs"
+  ]
 }

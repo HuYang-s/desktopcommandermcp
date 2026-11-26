@@ -218,3 +218,5 @@ The release bundle installs its production dependencies from the reviewed root l
   `npm run release -- --tag=vX.Y.Z` to release it via dispatch.
 - **Same-version re-release**: npm and the registry both refuse duplicate
   versions — that's what makes re-runs safe. To ship a fix, bump again.
+
+The npm consumer check (`npm run verify:npm-package`, after building) installs the actual tarball in an empty directory without repository overrides, verifies the bundled ExcelJS/UUID dependency and an XLSX round-trip, loads the telemetry module, and requires a clean production dependency audit. The MCPB archive check (`node scripts/verify-release-bundle.mjs`) verifies the extracted archive and runs the native ripgrep binary and MCP tool calls. Both run in the fork's read-only macOS/Windows validation workflow; neither publishes a package or creates a release.

@@ -39,7 +39,7 @@ function validateReleaseVersion(root = process.cwd(), expectedVersion) {
     assert.equal(npmPackages.length, 1, 'server.json must contain exactly one npm package entry');
     assert.equal(npmPackages[0].version, version, 'server.json npm package version mismatch');
 
-    const sourceVersion = fs.readFileSync(path.join(root, 'src/version.ts'), 'utf8');
+    const sourceVersion = fs.readFileSync(path.join(root, 'src/version.ts'), 'utf8').replace(/\r\n/g, '\n');
     assert.equal(sourceVersion, "export const VERSION = '" + version + "';\n",
         'src/version.ts version mismatch');
 

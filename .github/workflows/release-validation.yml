@@ -2,13 +2,14 @@ name: Dual-platform release validation
 on:
   push:
     branches:
-      - optimize/diagnostics-ci-20261126
+      - main
+      - "optimize/**"
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: release-validation-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   release:
     strategy:
@@ -69,7 +70,7 @@ jobs:
         if: success() || failure()
       - run: node test/repro/run-repro.js --timed --out test-results/timed-repro
         if: success() || failure()
-      - run: npm run test:connectors
+      - run: npm run test:connectors -- --browser
         if: success() || failure()
       - uses: actions/upload-artifact@v4
         if: always()

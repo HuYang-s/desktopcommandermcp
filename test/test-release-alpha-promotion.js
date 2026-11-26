@@ -201,10 +201,29 @@ test('release rehearsal no longer force-moves an existing tag', () => {
     assert.doesNotMatch(script, /git tag -f|git push -f origin/);
 });
 
+test('local CLI refuses a fork-tracking branch and a noncanonical push URL', () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'dc-release-remote-'));
+    try {
+        execFileSync('git', ['init','-q','-b','main'], {cwd:tmp});
+        execFileSync('git', ['remote','add','origin','https://github.com/wonderwhy-er/DesktopCommanderMCP.git'], {cwd:tmp});
+        execFileSync('git', ['remote','add','github','https://github.com/HuYang-s/desktopcommandermcp.git'], {cwd:tmp});
+        execFileSync('git', ['config','branch.main.remote','github'], {cwd:tmp});
+        const invoke = () => spawnSync(process.execPath,[path.join(root,'scripts/publish-release.cjs'),'--skip-tests','--dry-run'],{cwd:tmp,encoding:'utf8'});
+        assert.match(invoke().stderr,/Refusing official release/);
+        execFileSync('git',['config','branch.main.remote','origin'],{cwd:tmp});
+        execFileSync('git',['remote','set-url','--push','origin','https://github.com/HuYang-s/desktopcommandermcp.git'],{cwd:tmp});
+        assert.match(invoke().stderr,/Refusing official release/);
+    } finally {rmSync(tmp,{recursive:true,force:true});}
+});
 test('local CLI --skip-tests dispatches CI rather than running local tests', () => {
-    const result = execFileSync(process.execPath, [
-        path.join(root, 'scripts/publish-release.cjs'), '--skip-tests', '--dry-run',
-    ], { cwd: root, encoding: 'utf8' });
-    assert.ok(result.includes('gh workflow run release.yml --repo wonderwhy-er/DesktopCommanderMCP --ref main -f bump=patch -f skip_tests=true'));
-    assert.match(result, /DRY RUN - not dispatching/);
+    const tmp = mkdtempSync(path.join(tmpdir(),'dc-release-upstream-'));
+    try {
+        execFileSync('git',['init','-q','-b','main'],{cwd:tmp});
+        execFileSync('git',['remote','add','origin','https://github.com/wonderwhy-er/DesktopCommanderMCP.git'],{cwd:tmp});
+        const result = execFileSync(process.execPath, [
+            path.join(root, 'scripts/publish-release.cjs'), '--skip-tests', '--dry-run',
+        ], { cwd: tmp, encoding: 'utf8' });
+        assert.ok(result.includes('gh workflow run release.yml --repo wonderwhy-er/DesktopCommanderMCP --ref main -f bump=patch -f skip_tests=true'));
+        assert.match(result, /DRY RUN - not dispatching/);
+    } finally {rmSync(tmp,{recursive:true,force:true});}
 });

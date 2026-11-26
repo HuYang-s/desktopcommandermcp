@@ -14,7 +14,7 @@ if (!fs.existsSync(path.join(bundleDir, 'package.json')) ||
 console.log('Auditing the production dependencies staged in mcpb-bundle...');
 const windows = process.platform === 'win32';
 const result = spawnSync(windows ? 'cmd.exe' : 'npm',
-    windows ? ['/d', '/s', '/c', 'npm audit --omit=dev --audit-level=high'] : ['audit', '--omit=dev', '--audit-level=high'], {
+    windows ? ['/d', '/s', '/c', 'npm audit --omit=dev --audit-level=low'] : ['audit', '--omit=dev', '--audit-level=low'], {
     cwd: bundleDir,
     stdio: 'inherit',
     env: process.env,

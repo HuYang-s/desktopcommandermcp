@@ -1,6 +1,6 @@
 # Release Guide for Desktop Commander MCP
 
-> **Upstream-only release authority:** Official npm and MCP Registry publishing belongs to `wonderwhy-er/DesktopCommanderMCP`. A fork such as `HuYang-s/desktopcommandermcp` is for development and pull requests only. The release CLI and GitHub workflow now fail closed outside the canonical upstream repository. Do not try to bypass that guard.
+> **Upstream-only release authority:** Official npm and MCP Registry publishing belongs to `wonderwhy-er/DesktopCommanderMCP`. A fork such as `HuYang-s/desktopcommandermcp` must use its own GitHub release identity and must not publish the upstream npm package or MCP Registry entry. The release CLI checks both origin fetch/push URLs and the current branch tracking remote; the GitHub publishing workflow is upstream-only. Do not try to bypass that guard.
 
 Releases are published by CI (`.github/workflows/release.yml`). A release goes to
 **four places from one trigger**:
@@ -16,6 +16,18 @@ Releases are published by CI (`.github/workflows/release.yml`). A release goes t
 The workflow uses one global concurrency group to prevent overlapping registry writes. Start one release at a time and check Actions before dispatching another: GitHub keeps one running and one pending run per group, so a newer pending run can replace an older pending run.
 
 ---
+
+## Prepare a verified fork release (GitHub only)
+
+This fork has a separate read-only dual-platform validation workflow. A candidate is not ready until the macOS and Windows build and test jobs all succeed for the exact commit. The workflow exercises the production audit, npm consumer installation, MCPB archive and runtime, normal/timed tests and connector browser fixtures. Official tunnel and real provider-account acceptance remain separate.
+
+From an authenticated fork checkout, with GitHub CLI installed, choose the successful [validation run](https://github.com/HuYang-s/desktopcommandermcp/actions/workflows/release-validation.yml), then run:
+
+    node scripts/prepare-fork-release.mjs --run-id RUN_ID --commit FULL_COMMIT_SHA --out NEW_DIRECTORY
+
+The command refuses unfinished or failed runs, missing platform jobs, the wrong repository/workflow/commit, unexpected artifact files and checksum mismatches. It downloads both platform-specific bundles into a new directory, verifies SHA-256, and creates a manifest and draft release notes. No GitHub release, tag, npm publish or MCP Registry mutation is performed.
+
+Use the generated manifest's fork-vVERSION-SHORTSHA tag and full commit as the target when creating a **draft GitHub Release in the fork**. Attach the two platform-specific MCPB assets, their SHA-256 files, and release-manifest.json; copy RELEASE-NOTES.md into the release description. Review the candidate before publishing. Never reuse an upstream version tag for a fork-only build, or describe the fork as an official upstream distribution.
 
 ## Normal release (terminal)
 
@@ -191,7 +203,7 @@ the directory-ingestion process (which reads the `.mcpb` asset, not the release 
 
 Version consistency is checked at release time by `scripts/validate-release-version.cjs`. It verifies `package.json`, both root package entries in `package-lock.json`, the matching npm entry and top-level version in `server.json`, `src/version.ts`, and the generated root MCPB manifest against `manifest.template.json`. CI runs the same validator before building and again in each publishing job for current release commits. Historical tags that predate the validator use the legacy package/server version check so re-releases remain possible. The MCPB archive is tested with `unzip -t` and published with a SHA-256 checksum asset.
 
-After building the MCPB, CI runs `node scripts/audit-release-bundle.cjs` against the actual production dependency tree staged in `mcpb-bundle`. High and critical production advisories block publishing; moderate and low advisories are reported for follow-up. Run `npm run build:mcpb` before `node scripts/audit-release-bundle.cjs` locally. Do not use `npm audit fix --force` to bypass a release gate; major dependency changes need compatibility tests.
+After building the MCPB, CI runs `node scripts/audit-release-bundle.cjs` against the actual production dependency tree staged in `mcpb-bundle`. All known production advisories (low through critical) block publishing. Run `npm run build:mcpb` before `node scripts/audit-release-bundle.cjs` locally. Do not use `npm audit fix --force` to bypass a release gate; major dependency changes need compatibility tests.
 
 The release bundle installs its production dependencies from the reviewed root lockfile, including dependency overrides. The root npm production audit and staged MCPB audit are separate checks. Zod 4 is supported by the MCP SDK; the native input JSON Schema converter replaces the v3-specific conversion library. Keep the audit gate enabled and re-run it after every dependency change.
 

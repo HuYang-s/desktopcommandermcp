@@ -12,8 +12,17 @@ Desktop Commander connects an MCP-compatible AI client to a local Node.js worker
 
 The local worker runs with the permissions of the operating-system account that starts it. **Desktop Commander is not a security sandbox.** Review [SECURITY.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/SECURITY.md) before granting access to sensitive files or running commands.
 
+## About this fork
+
+[HuYang-s/desktopcommandermcp](https://github.com/HuYang-s/desktopcommandermcp) extends the upstream project with macOS/Windows private-device management, local MCP configuration, scoped OAuth connectors, approval-based operations, bounded diagnostics, and cross-device workspace transfer. The upstream npm package does not include these deployment extensions. Install the upstream npm package only if you want the upstream distribution; to use this fork, build the reviewed source checkout instead.
+
+- Fork source and validation: [GitHub repository](https://github.com/HuYang-s/desktopcommandermcp) · [Dual-platform release validation](https://github.com/HuYang-s/desktopcommandermcp/actions/workflows/release-validation.yml).
+- In the fork checkout, read the multi-client deployment and web connector guides under deploy/multi-client. They describe supported local and remote modes, consent boundaries, and provider-account prerequisites.
+- Use a successful, commit-specific validation run to prepare macOS/Windows MCPB assets and checksums. Fork builds are distinct from the official npm and MCP Registry distribution; see the fork release section of PUBLISH.md in the checkout.
+
 ## Table of Contents
 
+- [About this fork](#about-this-fork)
 - [Quick start](#quick-start)
 - [Features](#features)
 - [Security model](#security-model)
@@ -129,7 +138,7 @@ For the full threat model, configuration guidance, and vulnerability reporting p
 | Multi-client local worker | A generated local configuration for additional MCP clients | Multiple local clients need to launch the same built worker |
 | Experimental workspace gateway | A separate, loopback-only HTTP MCP service with two read-only workspace tools | Development and controlled evaluation only; not a replacement for the full worker |
 
-This source tree also contains a separate macOS/Windows multi-client and private-device prototype under [deploy/multi-client](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/deploy/multi-client/README.md). It is not included in the published npm package and should be deployed from a reviewed source checkout. Its web connector and shared-workspace modes have additional limitations; read [WEB-CONNECTORS.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/deploy/multi-client/WEB-CONNECTORS.md) before enabling them.
+This fork also contains a separate macOS/Windows multi-client and private-device implementation under deploy/multi-client in the fork checkout. It is not included in the published npm package and should be deployed from a reviewed source checkout. Its web connector and shared-workspace modes have additional limitations; read deploy/multi-client/WEB-CONNECTORS.md in the fork checkout before enabling them.
 
 ## How to install
 
@@ -1113,13 +1122,13 @@ Additional focused checks:
     npm run build:mcpb
     node scripts/audit-release-bundle.cjs
 
-The connector suite uses local fixtures. The browser option requires a local Chromium/Chrome executable; the tunnel option requires the official tunnel-client binary. These tests do not sign in to a provider account or prove that a cloud connector is available to every account. Run the MCPB build before the release audit; the audit examines the production dependency tree staged inside the bundle and blocks high/critical advisories.
+The connector suite uses local fixtures. The browser option requires a local Chromium/Chrome executable; the tunnel option requires the official tunnel-client binary. These tests do not sign in to a provider account or prove that a cloud connector is available to every account. Run the MCPB build before the release audit; the audit examines the production dependency tree staged inside the bundle and blocks all known production advisories.
 
-For the test runner, reports, CI selection, and platform-specific guidance, see [test/README.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/test/README.md). For the separate macOS/Windows multi-client deployment and its opt-in smoke tests, see [deploy/multi-client/README.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/deploy/multi-client/README.md).
+For the test runner, reports, CI selection, and platform-specific guidance, see [test/README.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/test/README.md). For the separate macOS/Windows multi-client deployment and its opt-in smoke tests, see deploy/multi-client/README.md in the fork checkout.
 
 ## Release process
 
-Official npm, GitHub Release, and MCP Registry publishing is owned by the upstream repository maintainers. Forks can run tests and prepare pull requests, but must not trigger the official publishing workflow. CI validates release metadata, verifies the MCPB archive and checksum, and blocks publishing when high/critical production dependency advisories remain. See [PUBLISH.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/PUBLISH.md) for the release runbook, audit policy, rehearsal process, and recovery steps.
+Official npm, GitHub Release, and MCP Registry publishing is owned by the upstream repository maintainers. Forks can run tests and prepare pull requests, but must not trigger the official publishing workflow. CI validates release metadata, verifies the MCPB archive and checksum, and blocks publishing when known production dependency advisories remain. See [PUBLISH.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/PUBLISH.md) for the release runbook, audit policy, rehearsal process, and recovery steps.
 
 ## Model Context Protocol Integration
 

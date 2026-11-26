@@ -20,7 +20,7 @@
  * involvement (CI intentionally rejects pre-release tags).
  */
 
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
@@ -105,7 +105,14 @@ function bumpPreview(version, type) {
  * not accidentally publish under the upstream npm or MCP Registry identity.
  */
 function assertCanonicalReleaseRepository() {
-    const remoteUrl = execSilent('git remote get-url origin', { ignoreError: true }).trim().toLowerCase();
+    const gitValue = args => {
+        try { return execFileSync('git', args, {encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim(); }
+        catch { return ''; }
+    };
+    const remoteUrl = gitValue(['remote','get-url','origin']).toLowerCase();
+    const pushUrl = gitValue(['remote','get-url','--push','origin']).toLowerCase();
+    const branch = gitValue(['symbolic-ref','--quiet','--short','HEAD']);
+    const trackingRemote = branch && gitValue(['config','--get','branch.' + branch + '.remote']);
     const allowedRemotes = [
         'https://github.com/wonderwhy-er/desktopcommandermcp',
         'https://github.com/wonderwhy-er/desktopcommandermcp.git',
@@ -114,9 +121,9 @@ function assertCanonicalReleaseRepository() {
         'ssh://git@github.com/wonderwhy-er/desktopcommandermcp',
         'ssh://git@github.com/wonderwhy-er/desktopcommandermcp.git',
     ];
-    if (!allowedRemotes.includes(remoteUrl)) {
+    if (!allowedRemotes.includes(remoteUrl) || !allowedRemotes.includes(pushUrl) || (trackingRemote && trackingRemote !== 'origin')) {
         throw new Error(
-            'Refusing official release from origin=' + (remoteUrl || '(missing)') + '. ' +
+            'Refusing official release: origin fetch/push or branch tracking is not canonical. ' +
             'The npm package and MCP Registry identity are owned by wonderwhy-er/DesktopCommanderMCP. ' +
             'Use a fork for development and submit a pull request; do not publish from the fork.'
         );

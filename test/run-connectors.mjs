@@ -5,6 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import path from 'node:path';
+import {resolveConnectorBrowser} from './helpers/connector-browser.mjs';
 const {values}=parseArgs({options:{browser:{type:'boolean'},tunnel:{type:'string'}}});
 if(!['darwin','win32'].includes(process.platform))throw Error('Connector suite requires macOS or Windows for native diagnostics');
 const dir=path.dirname(fileURLToPath(import.meta.url));
@@ -13,11 +14,7 @@ const env={...process.env,DESKTOP_COMMANDER_DISABLE_TELEMETRY:'1'};
 const browser='test-web-gateway-browser.mjs',tunnel='test-tunnel-health.mjs';
 const files=readdirSync(dir).filter(n=>/^test-.*\.mjs$/.test(n)&&n!==browser&&n!==tunnel).sort();
 if(values.browser){
- if(!env.DC_BROWSER_EXECUTABLE){
-  const {default:puppeteer}=await import('puppeteer');
-  env.DC_BROWSER_EXECUTABLE=puppeteer.executablePath();
- }
- if(!path.isAbsolute(env.DC_BROWSER_EXECUTABLE)||!existsSync(env.DC_BROWSER_EXECUTABLE))throw Error('Browser executable missing; set DC_BROWSER_EXECUTABLE to a local Chrome executable');
+ env.DC_BROWSER_EXECUTABLE=await resolveConnectorBrowser({env});
  files.push(browser);
 }else{
  delete env.DC_BROWSER_EXECUTABLE;

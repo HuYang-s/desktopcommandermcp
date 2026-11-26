@@ -49,6 +49,7 @@ test/samples/*_images/
 
 # MCPB related files
 *.mcpb
+*.mcpb.sha256
 mcpb-bundle/
 .mcpregistry_github_token
 .mcpregistry_registry_token

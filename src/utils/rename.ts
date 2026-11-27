@@ -17,9 +17,15 @@ import { logger } from './logger.js';
 const WINDOWS_TRANSIENT_RENAME_ERRORS = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const RENAME_RETRY_BUDGET_MS = 15_000;
 
-export async function renameWithRetry(from: string, to: string): Promise<void> {
+interface RenameOptions {
+  atomicReplace?: boolean;
+  beforeAttempt?: () => void | Promise<void>;
+}
+
+export async function renameWithRetry(from: string, to: string, options: RenameOptions = {}): Promise<void> {
   const deadline = Date.now() + RENAME_RETRY_BUDGET_MS;
   for (let attempt = 1; ; attempt++) {
+    await options.beforeAttempt?.();
     try {
       await fs.rename(from, to);
       return;
@@ -27,6 +33,10 @@ export async function renameWithRetry(from: string, to: string): Promise<void> {
       const transient = os.platform() === 'win32' && WINDOWS_TRANSIENT_RENAME_ERRORS.has(error?.code)
         && !(await cannotBeReplaced(to));
       if (!transient || Date.now() >= deadline) throw error;
+      if (options.atomicReplace) {
+        const { tryWindowsAtomicReplace } = await import('./windows-atomic-replace.js');
+        if (await tryWindowsAtomicReplace(from, to, options.beforeAttempt)) return;
+      }
       // A fixed backoff can synchronize with a fast reader loop (notably on
       // Windows, where open read handles block replacement). Jitter breaks
       // that phase lock so a retry can land in the short gap between reads.

@@ -43,8 +43,7 @@ async function writeThroughTempFile(filePath: string, data: string | Uint8Array,
     } finally {
       await handle.close();
     }
-    await options.beforeCommit?.();
-    await renameWithRetry(tempPath, filePath);
+    await renameWithRetry(tempPath, filePath, { atomicReplace: true, beforeAttempt: options.beforeCommit });
   } finally {
     // After a successful rename the temp file is gone (ENOENT); after a failed
     // write, removing it is best effort and the write's own error is what's reported

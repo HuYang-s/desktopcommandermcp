@@ -117,6 +117,7 @@
     "glob": "14.0.6",
     "highlight.js": "^11.11.1",
     "isbinaryfile": "^5.0.4",
+    "koffi": "3.3.8",
     "markdown-it": "^14.1.0",
     "md-to-pdf": "^5.2.5",
     "mqtt": "5.16.0",

@@ -15,7 +15,24 @@ trap 'rm -rf -- "$tmp"' EXIT
 curl --fail --silent --show-error --location --max-time 180 "https://github.com/openai/tunnel-client/releases/download/$version/$name" -o "$tmp/$name"
 printf '%s  %s\n' "$digest" "$tmp/$name" | sha256sum --check -
 mkdir "$tmp/unpacked"
-unzip -q "$tmp/$name" -d "$tmp/unpacked"
+if command -v unzip >/dev/null; then
+  unzip -q "$tmp/$name" -d "$tmp/unpacked"
+else
+  python3 - "$tmp/$name" "$tmp/unpacked" <<'PYZIP'
+import pathlib, stat, sys, zipfile
+root=pathlib.Path(sys.argv[2]).resolve()
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    if archive.testzip() is not None:
+        raise ValueError('Corrupt ZIP')
+    for item in archive.infolist():
+        if not (root/item.filename).resolve().is_relative_to(root) or stat.S_ISLNK(item.external_attr>>16):
+            raise ValueError('Unsafe ZIP member')
+    archive.extractall(root)
+    for item in archive.infolist():
+        if not item.is_dir() and item.external_attr>>16 & 0o111:
+            (root/item.filename).chmod(0o755)
+PYZIP
+fi
 [[ -f "$tmp/unpacked/tunnel-client" && ! -L "$tmp/unpacked/tunnel-client" ]]
 chmod 755 "$tmp/unpacked/tunnel-client"
 mv -T -- "$tmp/unpacked" tunnel-client

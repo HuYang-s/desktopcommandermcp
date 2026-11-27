@@ -52,6 +52,28 @@ function withStandIn(setting, subPath, check) {
 }
 
 async function run() {
+    if (process.platform === 'linux') {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-linux-system-chrome-'));
+        const old = process.env.DC_CHROME_EXECUTABLE;
+        try {
+            const executable = path.join(root, 'chrome');
+            fs.writeFileSync(executable, 'not executed', { mode: 0o700 });
+            process.env.DC_CHROME_EXECUTABLE = executable;
+            assert.equal(findSystemChrome(), executable);
+            fs.chmodSync(executable, 0o600);
+            assert.notEqual(findSystemChrome(), executable);
+            process.env.DC_CHROME_EXECUTABLE = root;
+            assert.notEqual(findSystemChrome(), root);
+            process.env.DC_CHROME_EXECUTABLE = 'relative/chrome';
+            assert.notEqual(findSystemChrome(), 'relative/chrome');
+            console.log('Linux configured browser: absolute executable file accepted; non-executable, directory and relative path rejected.');
+        } finally {
+            if (old === undefined) delete process.env.DC_CHROME_EXECUTABLE;
+            else process.env.DC_CHROME_EXECUTABLE = old;
+            fs.rmSync(root, {recursive:true,force:true});
+        }
+        return;
+    }
     if (process.platform !== 'win32') {
         return skip('Chrome in the folders Windows names (ProgramFiles, …): Windows only');
     }

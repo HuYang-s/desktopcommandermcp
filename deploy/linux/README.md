@@ -1,7 +1,7 @@
 # Linux deployment (x86-64 and ARM64)
 The MCP worker runs headlessly on Linux, including WSL2 and servers, without a GUI. Use a dedicated tunnel for each device. Do not reuse the same live tunnel ID on a different machine.
 
-Requirements: Node.js 22.12+ (native Linux binary), Bash, curl, unzip or Python 3, SHA-256 tools; a glibc Linux distribution. For source builds use npm and Git. On a new host install these dependencies using the distribution's documented package-management process.
+Requirements: Node.js 22.12+ (native Linux binary), Bash, curl, unzip or Python 3, SHA-256 tools; a glibc Linux distribution. For source builds use npm and Git. For PDF rendering, install a compatible Chrome/Chromium or set the operator-owned environment variable DC_CHROME_EXECUTABLE to its absolute executable path. This is not a per-tool argument. On a new host install these dependencies using the distribution's documented package-management process.
 
 ## Source installation
 From the project root:

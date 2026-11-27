@@ -64,7 +64,7 @@ async function verify(expectedCode, args, check) {
 const args = ['--port', port, '--max-poll-age', '120', '--json'];
 try {
   await verify(0, args, report => { assert.equal(report.diagnostic_ok, true); assert.equal(report.poll_fresh, true); assert.equal(report.listener_ownership_verified, null); });
-  if (['darwin', 'win32'].includes(process.platform)) {
+  if (['darwin', 'win32', 'linux'].includes(process.platform)) {
     await verify(0, [...args, '--pid', String(process.pid)], report => assert.equal(report.listener_ownership_verified, true));
     const mismatch = await run([...args, '--pid', String(process.ppid)]);
     assert.equal(mismatch.code, 1);

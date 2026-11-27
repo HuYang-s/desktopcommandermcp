@@ -45,11 +45,9 @@ function atomicWrite(dir, name, value) {
   const temp = path.join(dir, '.new-' + randomBytes(16).toString('hex'));
   const fd = fs.openSync(temp, 'wx', 0o600);
   try {
-    fs.writeFileSync(fd, value);
-    fs.fsyncSync(fd);
-  } finally { fs.closeSync(fd); }
-  try { fs.renameSync(temp, path.join(dir, name)); }
-  finally { fs.rmSync(temp, { force: true }); }
+    try { fs.writeFileSync(fd, value); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(temp, path.join(dir, name));
+  } finally { fs.rmSync(temp, { force: true }); }
 }
 function readStdin() {
   const chunks = [];
@@ -67,7 +65,7 @@ function readStdin() {
   return input;
 }
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) =>
-  !/^CONTROL_PLANE_|^OPENAI_(API_KEY|ADMIN_KEY|ACCESS_TOKEN)$/i.test(k)));
+  !/^(?:CONTROL_PLANE_|OPENAI_(?:API_KEY|ADMIN_KEY|ACCESS_TOKEN)$|TUNNEL_CLIENT_|MCP_|HEALTH_|ADMIN_UI_|HARPOON_|CLOUDFLARED_|TRACING_|PID_FILE$|LOG_|ALLOW_REMOTE_UI$|OPEN_WEB_UI$|FORWARD_REQUEST_ID$)/i.test(k)));
 
 async function main() {
   if (process.platform !== 'linux') fail('This launcher is for Linux.');
@@ -125,6 +123,7 @@ async function main() {
   const profileFile = path.join(dir, profileName);
   atomicWrite(dir, profileName, JSON.stringify(profile));
   const env = {...cleanEnv(), CONTROL_PLANE_API_KEY:key};
+  delete env.NODE_OPTIONS;
   try {
     const doctor = spawnSync(client,['doctor','--profile-file',profileFile,'--explain'],{
       cwd:root, env, stdio:'inherit', timeout:30000,

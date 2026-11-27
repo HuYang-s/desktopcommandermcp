@@ -98,7 +98,10 @@ function discoverLinux() {
   return readdirSync('/proc').filter(name => /^\d+$/.test(name)).flatMap(name => {
     try {
       if (readFileSync('/proc/' + name + '/comm','utf8').trim() !== 'tunnel-client') return [];
-      return linuxListeners(Number(name));
+      const rows = linuxListeners(Number(name));
+      const status = readFileSync('/proc/' + name + '/status','utf8');
+      const parent = /^PPid:\s+(\d+)$/m.exec(status);
+      return rows.map(row => parent ? {...row, parent_pid:Number(parent[1])} : row);
     } catch { return []; }
   });
 }

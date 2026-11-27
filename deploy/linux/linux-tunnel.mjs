@@ -119,7 +119,8 @@ async function main() {
     log: {level:'info', format:'json'},
     mcp: {commands:[{channel:'main',command}]},
   };
-  const profileName = id + '.' + randomBytes(12).toString('hex') + '.json';
+  // JSON is a valid YAML 1.2 document; the official profile loader requires .yaml.
+  const profileName = id + '.' + randomBytes(12).toString('hex') + '.yaml';
   const profileFile = path.join(dir, profileName);
   atomicWrite(dir, profileName, JSON.stringify(profile));
   const env = {...cleanEnv(), CONTROL_PLANE_API_KEY:key};

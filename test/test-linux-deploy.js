@@ -41,12 +41,12 @@ export default async function run(){
     fs.unlinkSync(file);
     check(call('save',{input:key+'\n'}),/An API key is saved/);
     fs.writeFileSync(fake, '#!/usr/bin/env node\n'+
-      "const fs=require('fs'); const a=process.argv.slice(2); const p=JSON.parse(fs.readFileSync(a[2],'utf8')); "+
+      "const fs=require('fs'); const a=process.argv.slice(2); if(!a[2].endsWith('.yaml'))process.exit(3); const p=JSON.parse(fs.readFileSync(a[2],'utf8')); "+
       "if(process.env.CONTROL_PLANE_API_KEY!=='synthetic-only-test-key'||p.control_plane.api_key!=='env:CONTROL_PLANE_API_KEY'||p.health.listen_addr!=='127.0.0.1:0'||p.control_plane.base_url!=='https://api.openai.com'||!p.mcp.commands[0].command.includes('--offline-startup')||JSON.stringify(p).includes('synthetic-only-test-key'))process.exit(2); "+
       "console.log(a[0]==='run'?'fixture run passed':'fixture doctor passed');\n",{mode:0o700});
     check(call('validate'),/preflight passed/);
     check(call('start'),/fixture run passed/);
-    assert.equal(fs.readdirSync(dir).filter(x=>x.endsWith('.json')).length,0);
+    assert.equal(fs.readdirSync(dir).filter(x=>x.endsWith('.yaml')||x.endsWith('.json')).length,0);
     assert.notEqual(call('start',{env:{...env,CONTROL_PLANE_BASE_URL:'https://example.invalid'}}).status,0);
     check(call('delete'),/No API key is saved/);
     console.log('Linux credentials: mode, symlink rejection, invalid input, profile and sanitized launch PASS.');

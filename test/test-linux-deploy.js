@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import {spawnSync, spawn} from 'node:child_process';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createServer} from 'node:net';
 import {runIfMain,skip} from './helpers/run-if-main.js';
 
@@ -10,7 +11,7 @@ export default async function run(){
   if(process.platform!=='linux')return skip('Linux launcher and procfs checks require Linux.');
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'dc-linux-deploy-'));
   const id='tunnel_linux_test';
-  const launch=path.resolve('deploy/linux/linux-tunnel.mjs');
+  const launch=fileURLToPath(new URL('../deploy/linux/linux-tunnel.mjs',import.meta.url));
   const dir=path.join(tmp,'com.desktopcommandermcp.tunnel');
   const file=path.join(dir,id+'.key');
   const fake=path.join(tmp,'tunnel-client');
@@ -54,7 +55,7 @@ export default async function run(){
     await new Promise((resolve,reject)=>listener.listen(0,'127.0.0.1',resolve).once('error',reject));
     try{
       const port=listener.address().port;
-      const result=spawnSync(process.execPath,[path.resolve('deploy/check-tunnel-health.mjs'),'--client',fake,'--port',String(port),'--pid',String(process.pid+10000000)],{encoding:'utf8',timeout:5000,env});
+      const result=spawnSync(process.execPath,[fileURLToPath(new URL('../deploy/check-tunnel-health.mjs',import.meta.url)),'--client',fake,'--port',String(port),'--pid',String(process.pid+10000000)],{encoding:'utf8',timeout:5000,env});
       assert.equal(result.status,1);
       assert.match(result.stderr,/does not own/);
     }finally{listener.close()}

@@ -42,6 +42,14 @@ try{
     assert.equal((await c.callTool({name:'start_process',arguments:{command:'echo no'}})).isError,true);
     console.log('PASS '+name+' SDK handshake, tool discovery, read, confinement, no shell');
   }
+  const sparse = path.join(workspace,'many');
+  await fs.mkdir(sparse);
+  for (let start = 0; start < 2001; start += 50) {
+    const indices = Array.from({length: Math.min(50, 2001-start)}, (_, i) => start+i);
+    await Promise.all(indices.map(i => fs.writeFile(path.join(sparse, i+'.bin'), '')));
+  }
+  const directory = await clients[0].callTool({name:'list_workspace_directory', arguments:{path:'many'}});
+  assert.deepEqual(JSON.parse(directory.content[0].text), {entries:[],truncated:true});
   await Promise.all(clients.map(c=>c.close()));
   const spec=localClientConfig(process.cwd()).mcpServers['desktop-commander-local'];
   const direct=new Client({name:'local-client-fixture',version:'1'});

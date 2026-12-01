@@ -22,6 +22,8 @@ The runners (the Docker runner, `test/docker/run-docker-tests.js`, too) take the
 
 They also take `--timed` and `--without-timed`: only, or without, their timed tests in `test/timed.txt` (below). The old `--run-alone` and `--without-run-alone` stop with their new names. `run-all-tests.js` also takes `--no-build`.
 
+The diagnostic upload integration creates its own loopback service. Set `DC_TEST_LIVE_DIAGNOSTICS=1` only for a live upload acceptance run. That option sends the generated test report to the deployed diagnostics service.
+
 ## Writing a test
 
 - **The usual shape:** export the test's function and run it through `runIfMain(import.meta.url, run)` (`helpers/run-if-main.js`). The file then exits with 0 when the function returns, and 1 when it throws or returns `false`.

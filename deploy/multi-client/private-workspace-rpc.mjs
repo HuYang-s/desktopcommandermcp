@@ -31,8 +31,8 @@ export async function dispatchWorkspace(service,actor,operation,args){
   case 'metrics':if(exact(args,[]))return service.metrics();break;
   case 'processes':if(exact(args,['limit']))return service.processes(args.limit);break;
   case 'apps':if(exact(args,['limit'],['offset']))return service.apps(args.limit,args.offset);break;
-  case 'binary_info':if(exact(args,['path']))return service.binaryInfo(args.path);break;
-  case 'binary_chunk':if(exact(args,['path','offset','expected_sha256']))return service.binaryChunk(args.path,args.offset,args.expected_sha256);break;
+  case 'binary_info':if(exact(args,['path']))return service.binaryInfo(args.path,actor);break;
+  case 'binary_chunk':if(exact(args,['path','offset','expected_sha256']))return service.binaryChunk(args.path,args.offset,args.expected_sha256,actor);break;
   case 'cancel':if(exact(args,['request_id']))return service.cancel(actor,args.request_id);break;
   case 'history':if(exact(args,['limit']))return service.history(actor,args.limit);break;
   case 'managed_request':if(exact(args,['task','path']))return service.requestAction(actor,{...args,operation:'managed_task'});break;

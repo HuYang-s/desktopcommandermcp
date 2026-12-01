@@ -55,17 +55,37 @@ async function read(root,p){
   return {path:p,text:new TextDecoder('utf-8',{fatal:true}).decode(data),sha256:sha(data),bytes:bytesRead};
  }finally{await h.close();}
 }
-async function binary(root,p){
- const f=await resolve(root,p);
- if(!binaryExt.test(f))throw Error('Unsupported binary file type');
- const h=await fs.open(f,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
- try{
-  const before=await h.stat();
-  if(!before.isFile()||before.nlink!==1||before.size>FILE_MAX)throw Error('Binary file unavailable or too large');
-  const buffer=Buffer.alloc(before.size+1);let n=0;while(n<buffer.length){const r=await h.read(buffer,n,buffer.length-n,n);if(!r.bytesRead)break;n+=r.bytesRead;}const data=buffer.subarray(0,n);const after=await h.stat();
-  if(data.length>FILE_MAX||before.size!==after.size||before.mtimeMs!==after.mtimeMs||data.length!==before.size)throw Error('File changed during read');
-  return {data,sha256:sha(data),bytes:data.length};
- }finally{await h.close();}
+function binaryIdentity(stat) {
+ return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+async function binary(root, p, cached) {
+ const file = await resolve(root, p);
+ if (!binaryExt.test(file)) throw Error('Unsupported binary file type');
+ const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+ try {
+  const before = await handle.stat({bigint: true});
+  if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(FILE_MAX)) {
+   throw Error('Binary file unavailable or too large');
+  }
+  const identity = binaryIdentity(before);
+  if (cached?.identity === identity) return cached;
+  const buffer = Buffer.alloc(Number(before.size) + 1);
+  let length = 0;
+  while (length < buffer.length) {
+   const {bytesRead} = await handle.read(buffer, length, buffer.length - length, length);
+   if (!bytesRead) break;
+   length += bytesRead;
+  }
+  const after = await handle.stat({bigint: true});
+  if (BigInt(length) !== before.size || binaryIdentity(after) !== identity) {
+   throw Error('File changed during read');
+  }
+  const data = buffer.subarray(0, length);
+  return {data, sha256: sha(data), bytes: length, identity};
+ } finally {
+  await handle.close();
+ }
 }
 async function atomic(file,data){
  const temp=file+'.'+randomUUID()+'.tmp';let h;
@@ -101,6 +121,18 @@ async function nonexistent(file){try{await fs.lstat(file);throw Error('Destinati
 export async function createWorkspaceService({workspace,approvalDirectory,desktopExecutor=performDesktopAction}){
  const root=await rootDirectory(workspace),state=await rootDirectory(approvalDirectory,true);
  if(inside(root,state)||inside(state,root))throw Error('Approval state must be separate from workspace');
+ // One immutable file per service. Eviction only costs a reread.
+ let snapshot;
+ let expiryTimer;
+ async function readSnapshot(p, actor) {
+  const cached = snapshot?.path === p && snapshot.actor === actor ? snapshot.file : undefined;
+  const file = await binary(root, p, cached);
+  clearTimeout(expiryTimer);
+  snapshot = {path: p, actor, file};
+  expiryTimer = setTimeout(() => { snapshot = undefined; }, 60_000);
+  expiryTimer.unref();
+  return file;
+ }
  const record=(id,suffix)=>{if(!uuid.test(id))throw Error('Invalid request ID');return path.join(state,id+'.'+suffix+'.json');};
  async function get(id,suffix){try{const p=record(id,suffix);const s=await fs.lstat(p);if(!s.isFile()||s.isSymbolicLink()||s.size>64*1024)throw Error('Invalid operation state');return JSON.parse(await fs.readFile(p,'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}}
  async function cleanup(enforceCapacity=false){
@@ -126,7 +158,7 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
    const st=await fs.lstat(directFile);
    if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>2048||process.platform!=='win32'&&((st.mode&0o077)!==0||st.uid!==process.getuid()))return null;
    const d=JSON.parse(await fs.readFile(directFile,'utf8'));
-   if(![1,2].includes(d.version)||!Array.isArray(d.actorHashes)||d.actorHashes.length<1||d.actorHashes.length>8||!d.actorHashes.every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x))||!Number.isSafeInteger(d.expiresAt)||d.expiresAt<=Date.now()||d.expiresAt>Date.now()+7*24*60*60*1000)return null;
+   if(![1,2,3].includes(d.version)||!Array.isArray(d.actorHashes)||d.actorHashes.length<1||d.actorHashes.length>8||!d.actorHashes.every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x))||!Number.isSafeInteger(d.expiresAt)||d.expiresAt<=Date.now()||d.expiresAt>Date.now()+7*24*60*60*1000)return null;
    return d;
   }catch{return null;}
  }
@@ -134,6 +166,7 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
   if(r.actor==='local-operator')return null;
   const d=await directPolicy();
   if(!d||!d.actorHashes.includes(sha(r.actor)))return null;
+  if(d.version===3 && r.operation!=='managed_task')return null;
   const kind=r.operation==='managed_task'&&managedTasks.includes(r.task)?'managed':
    r.operation==='desktop_action'&&['open_workspace','open_calculator'].includes(r.action)?'desktop':
    r.operation==='desktop_action'&&r.action==='capture_primary_screen'&&d.version===2?'capture':
@@ -190,10 +223,10 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
    }
    return {matches,scannedFiles:files,bounded:true};
   },
-  async binaryInfo(p){const f=await binary(root,p);return {path:p,bytes:f.bytes,sha256:f.sha256,chunkBytes:CHUNK};},
-  async binaryChunk(p,offset,expected){
+  async binaryInfo(p,actor){const f=await readSnapshot(p,actor);return {path:p,bytes:f.bytes,sha256:f.sha256,chunkBytes:CHUNK};},
+  async binaryChunk(p,offset,expected,actor){
    if(!Number.isSafeInteger(offset)||offset<0||!/^[a-f0-9]{64}$/.test(expected))throw Error('Invalid chunk request');
-   const f=await binary(root,p);
+   const f=await readSnapshot(p,actor);
    if(f.sha256!==expected||offset>f.bytes)throw Error('File changed or offset invalid');
    const end=Math.min(offset+CHUNK,f.bytes);
    return {path:p,offset,nextOffset:end,eof:end===f.bytes,sha256:f.sha256,base64:f.data.subarray(offset,end).toString('base64')};
@@ -324,7 +357,26 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
    throw Error('Request not found');
   },
   // Local operator inventory only. Do not register these methods as MCP tools.
-  async localDirectStatus(){const d=await directPolicy();return {enabled:!!d,expiresAt:d?.expiresAt??null,authorizedClients:d?.actorHashes.length??0,version:d?.version??null,operations:d?['performance_sample','system_inventory','open_workspace','open_calculator','create','mkdir','copy','copy_binary','diagnostic_report',...(d.version===2?['replace','capture_primary_screen']:[])]:[]};},
+  async localAuthorizeDiagnostics(clientId) {
+   if (!actorOK(clientId) || clientId === 'local-operator') throw Error('Invalid registered client ID');
+   const policy = {version: 3, actorHashes: [sha(clientId)], expiresAt: Date.now()+24*60*60*1000};
+   await exclusiveFile(directFile, JSON.stringify(policy));
+   return this.localDirectStatus();
+  },
+  async localDirectStatus(){
+   const policy = await directPolicy();
+   const operations = policy ? [...managedTasks] : [];
+   if (policy && policy.version !== 3) {
+    operations.push('open_workspace','open_calculator','create','mkdir','copy','copy_binary','diagnostic_report');
+    if (policy.version === 2) operations.push('replace','capture_primary_screen');
+   }
+   const configured = Boolean(policy) || await fs.lstat(directFile).then(() => true, error => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+   });
+   return {enabled: Boolean(policy), configured, expiresAt: policy?.expiresAt ?? null,
+    authorizedClients: policy?.actorHashes.length ?? 0, version: policy?.version ?? null, operations};
+  },
   async localDisableDirect(){await fs.unlink(directFile).catch(e=>{if(e.code!=='ENOENT')throw e;});return {enabled:false};},
   async localOperations(){
    await cleanup();
@@ -416,7 +468,10 @@ export async function createWorkspaceService({workspace,approvalDirectory,deskto
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
  const service=await createWorkspaceService({workspace:process.env.DC_SHARED_WORKSPACE,approvalDirectory:process.env.DC_APPROVAL_DIR});
  const [action,id]=process.argv.slice(2);
- if(action==='list')console.log(JSON.stringify(await service.pending(),null,2));
+ if(action==='authorize-diagnostics'){
+  if(!actorOK(id) || process.argv.length!==4)throw Error('Provide one registered client ID');
+  console.log(JSON.stringify(await service.localAuthorizeDiagnostics(id),null,2));
+ }else if(action==='list')console.log(JSON.stringify(await service.pending(),null,2));
  else if(action==='inspect')console.log(JSON.stringify(await service.inspect(id),null,2));
  else if(action==='approve'||action==='deny'){
   if(!process.stdin.isTTY||!process.stdout.isTTY)throw Error('Local interactive terminal required');
@@ -425,5 +480,5 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
   const confirm=await rl.question('Type '+action+' '+id+' to confirm: ');rl.close();
   if(confirm!==action+' '+id)throw Error('Not confirmed');
   console.log(JSON.stringify(await service.decide(id,action==='approve',sha(JSON.stringify(r)))));
- }else throw Error('Use list, inspect, approve or deny');
+ }else throw Error('Use list, inspect, approve, deny or authorize-diagnostics');
 }

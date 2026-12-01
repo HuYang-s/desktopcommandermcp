@@ -52,6 +52,24 @@ function withStandIn(setting, subPath, check) {
 }
 
 async function run() {
+    const explicitRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-explicit-chrome-'));
+    const explicitChrome = path.join(explicitRoot, 'chrome');
+    const previousExplicitPath = process.env.DC_CHROME_EXECUTABLE;
+    try {
+        fs.writeFileSync(explicitChrome, '', { mode: 0o755 });
+        process.env.DC_CHROME_EXECUTABLE = explicitChrome;
+        assert.strictEqual(
+            findSystemChrome(),
+            explicitChrome,
+            'DC_CHROME_EXECUTABLE should be preferred for headless PDF rendering',
+        );
+        console.log('✓ DC_CHROME_EXECUTABLE is preferred for headless PDF rendering');
+    } finally {
+        if (previousExplicitPath === undefined) delete process.env.DC_CHROME_EXECUTABLE;
+        else process.env.DC_CHROME_EXECUTABLE = previousExplicitPath;
+        fs.rmSync(explicitRoot, { recursive: true, force: true });
+    }
+
     if (process.platform !== 'win32') {
         return skip('Chrome in the folders Windows names (ProgramFiles, …): Windows only');
     }

@@ -143,6 +143,15 @@
                         -C "$temp_dir/node" \
                         --strip-components=1 2>/dev/null ||
                         fail 'We could not prepare the Node.js download. Please run this command again.' "$?"
+
+                    # Some archives or mirrors preserve restrictive source modes. Normalize only the extracted Node payload, not unrelated files in the install prefix.
+                    chmod -R a+rX \
+                        "$temp_dir/node/bin" \
+                        "$temp_dir/node/include" \
+                        "$temp_dir/node/lib" \
+                        "$temp_dir/node/share" ||
+                        fail 'We could not normalize the Node.js download permissions. Please run this command again.' "$?"
+
                     if ! "$temp_dir/node/bin/node" --version >/dev/null 2>&1; then
                         fail 'This computer cannot run the downloaded Node.js version. Please install a compatible version from https://nodejs.org/en/download, then run this command again.'
                     fi

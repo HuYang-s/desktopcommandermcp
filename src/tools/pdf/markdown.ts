@@ -335,6 +335,12 @@ function windowsChromePaths(): string[] {
  * Returns the executable path if found, undefined otherwise
  */
 export function findSystemChrome(): string | undefined {
+    // Headless deployments can provide a known browser path without installing it system-wide.
+    const configuredPath = process.env.DC_CHROME_EXECUTABLE;
+    if (configuredPath && existsSync(configuredPath)) {
+        return configuredPath;
+    }
+
     const paths: string[] = process.platform === 'win32'
         ? windowsChromePaths()
         : process.platform === 'darwin'

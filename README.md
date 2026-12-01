@@ -24,11 +24,11 @@ The local worker runs with the permissions of the operating-system account that 
 
 | Platform | Download and setup | Verify |
 |---|---|---|
-| macOS ARM64 | Use the macOS MCPB and matching deployment archive from the [Mac and Windows release](https://github.com/HuYang-s/desktopcommandermcp/releases/tag/fork-v0.3.4-1515d6170216). Follow the [macOS tunnel guide](deploy/mac/README.md). | Check the MCP server identity and tool inventory with the tunnel guide. |
-| Windows x64 | Build from this checkout with Node.js 22.12+ using `npm ci` and `npm run build`. The earlier Windows MCPB contains an older dependency. Follow the [Windows tunnel guide](deploy/windows/README.md). | Check the installed worker with the Windows guide. |
-| Linux x86-64 headless | Use the [Linux release and matching deployment archive](https://github.com/HuYang-s/desktopcommandermcp/releases/tag/linux-v0.3.4-ddfcb49b3dff). | Follow the [health check for that exact source revision](https://github.com/HuYang-s/desktopcommandermcp/blob/ddfcb49/deploy/linux/README.md). |
+| macOS ARM64 | Use the macOS MCPB and Manager DMG from the [latest local release](https://github.com/HuYang-s/desktopcommandermcp/releases/latest). Follow the [macOS tunnel guide](https://github.com/HuYang-s/desktopcommandermcp/blob/main/deploy/mac/README.md). | Check the MCP server identity and tool inventory with the tunnel guide. |
+| Windows x64 | Use the Windows MCPB and Manager installer from the [latest local release](https://github.com/HuYang-s/desktopcommandermcp/releases/latest). Follow the [Windows tunnel guide](https://github.com/HuYang-s/desktopcommandermcp/blob/main/deploy/windows/README.md). | Check the installed worker with the Windows guide. |
+| Linux x86-64 headless | Use the Linux headless worker archive from the [latest local release](https://github.com/HuYang-s/desktopcommandermcp/releases/latest). | Follow the [Linux deployment and health-check guide](https://github.com/HuYang-s/desktopcommandermcp/blob/main/deploy/linux/README.md). |
 
-For local clients, run `node deploy/multi-client/local-config.mjs` from the built checkout to generate its stdio configuration. For recurring system diagnostics, see [device-owner preauthorization](deploy/multi-client/WEB-CONNECTORS.md#owner-preauthorization-no-per-operation-confirmation).
+For local clients, run `node deploy/multi-client/local-config.mjs` from the built checkout to generate its stdio configuration. For recurring system diagnostics, see [device-owner preauthorization](https://github.com/HuYang-s/desktopcommandermcp/blob/main/deploy/multi-client/WEB-CONNECTORS.md#owner-preauthorization-no-per-operation-confirmation).
 
 ## Table of Contents
 
@@ -150,7 +150,7 @@ For the full threat model, configuration guidance, and vulnerability reporting p
 | Multi-client local worker | A generated local configuration for additional MCP clients | Multiple local clients need to launch the same built worker |
 | Experimental workspace gateway | A separate, loopback-only HTTP MCP service with two read-only workspace tools | Development and controlled evaluation only; not a replacement for the full worker |
 
-This fork also contains a separate macOS/Windows multi-client and private-device implementation under deploy/multi-client in the fork checkout. It is not included in the published npm package and should be deployed from a reviewed source checkout. Its web connector and shared-workspace modes have additional limitations; read deploy/multi-client/WEB-CONNECTORS.md in the fork checkout before enabling them.
+This fork also contains a separate macOS/Windows multi-client and private-device implementation under `deploy/multi-client` in the fork checkout. It is not included in the published npm package and should be deployed from a reviewed source checkout. Its web connector and shared-workspace modes have additional limitations; read the [web connector and workspace limitations](https://github.com/HuYang-s/desktopcommandermcp/blob/main/deploy/multi-client/WEB-CONNECTORS.md) before enabling them.
 
 ## How to install
 
@@ -1136,11 +1136,11 @@ Additional focused checks:
 
 The connector suite uses local fixtures. The browser option requires a local Chromium/Chrome executable; the tunnel option requires the official tunnel-client binary. These tests do not sign in to a provider account or prove that a cloud connector is available to every account. Run the MCPB build before the release audit; the audit examines the production dependency tree staged inside the bundle and blocks all known production advisories.
 
-For the test runner, reports, CI selection, and platform-specific guidance, see [test/README.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/test/README.md). For the separate macOS/Windows multi-client deployment and its opt-in smoke tests, see deploy/multi-client/README.md in the fork checkout.
+For the test runner, reports, CI selection, and platform-specific guidance, see [test/README.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/test/README.md). For the separate macOS/Windows multi-client deployment and its opt-in smoke tests, see the [multi-client deployment guide](https://github.com/HuYang-s/desktopcommandermcp/blob/main/deploy/multi-client/README.md).
 
 ## Release process
 
-Official npm, GitHub Release, and MCP Registry publishing is owned by the upstream repository maintainers. Forks can run tests and prepare pull requests, but must not trigger the official publishing workflow. CI validates release metadata, verifies the MCPB archive and checksum, and blocks publishing when known production dependency advisories remain. See [PUBLISH.md](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/PUBLISH.md) for the release runbook, audit policy, rehearsal process, and recovery steps.
+Official npm and MCP Registry publishing is owned by the upstream repository maintainers. This fork publishes GitHub releases from native local builds using `fork-v*` tags; GitHub Actions are for validation only, and their artifacts must not be used as release payloads. See the [local fork release runbook](https://github.com/HuYang-s/desktopcommandermcp/blob/main/LOCAL_RELEASE.md) and [upstream publishing policy](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/PUBLISH.md).
 
 ## Model Context Protocol Integration
 

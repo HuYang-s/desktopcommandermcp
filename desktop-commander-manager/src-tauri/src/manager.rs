@@ -1092,12 +1092,43 @@ pub fn shutdown_owned(app: &AppHandle) {
     };
 }
 
+fn log_priority(label: &str) -> Option<u8> {
+    match label.to_ascii_lowercase().as_str() {
+        "trace" | "debug" => Some(0),
+        "info" => Some(1),
+        "warn" | "warning" => Some(2),
+        "error" | "fatal" => Some(3),
+        _ => None,
+    }
+}
+
+fn record_priority(line: &str) -> u8 {
+    let Some((_, record)) = line.split_once(" [") else { return 1 };
+    let Some((stream, message)) = record.split_once("] ") else { return 1 };
+    let message = message.trim_start();
+    if message.starts_with('{') {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(message) {
+            if let Some(level) = value.get("level").and_then(|v| v.as_str()).and_then(log_priority) {
+                return level;
+            }
+        }
+    }
+    let prefix = message.split_whitespace().next().unwrap_or("").trim_matches(&['[', ']', ':'][..]);
+    log_priority(prefix).unwrap_or(match stream {
+        "RECOVERY" => 3,
+        "ERR" => 2,
+        _ => 1,
+    })
+}
+
 #[tauri::command(async)]
 pub fn get_logs(app: AppHandle, profile_id: String, query: Option<String>) -> Result<Vec<String>, String> {
     let path = profile_log_path(&app, &profile_id)?;
     if !path.exists() {
         return Ok(Vec::new());
     }
+    let (config, _) = app_dirs(&app)?;
+    let minimum = log_priority(&load_settings(&config)?.log_level).unwrap_or(1);
     let _guard = LOG_LOCK.lock().map_err(|e| e.to_string())?;
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
     let size = file.metadata().map_err(|e| e.to_string())?.len();
@@ -1105,12 +1136,14 @@ pub fn get_logs(app: AppHandle, profile_id: String, query: Option<String>) -> Re
     file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     file.take(MAX_LOG_BYTES).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    drop(_guard);
     let contents = String::from_utf8_lossy(&bytes);
     let contents = if offset > 0 { contents.split_once('\n').map(|(_, rest)| rest).unwrap_or("") } else { &contents };
     let needle = query.unwrap_or_default().to_lowercase();
     let mut lines = contents
         .lines()
         .rev()
+        .filter(|line| record_priority(line) >= minimum)
         .map(redact_sensitive)
         .filter(|line| needle.is_empty() || line.to_lowercase().contains(&needle))
         .take(1000)
@@ -1132,6 +1165,15 @@ pub fn clear_logs(app: AppHandle, profile_id: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn log_display_honors_explicit_severity_and_stream_defaults() {
+        assert_eq!(record_priority(r#"now [OUT] {"level":"debug"}"#), 0);
+        assert_eq!(record_priority("now [OUT] process started"), 1);
+        assert_eq!(record_priority("now [ERR] unstructured stderr"), 2);
+        assert_eq!(record_priority("now [OUT] ERROR: failed"), 3);
+        assert_eq!(record_priority("now [RECOVERY] retry failed"), 3);
+    }
+
     #[test]
     fn credential_status_is_exact_and_fail_closed() {
         assert_eq!(parse_credential_status("An API key is saved for this tunnel.").unwrap(), true);

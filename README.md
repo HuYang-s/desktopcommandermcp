@@ -20,6 +20,16 @@ The local worker runs with the permissions of the operating-system account that 
 - In the fork checkout, read the multi-client deployment and web connector guides under deploy/multi-client. They describe supported local and remote modes, consent boundaries, and provider-account prerequisites.
 - Use a successful, commit-specific validation run to prepare macOS/Windows MCPB assets and checksums. Fork builds are distinct from the official npm and MCP Registry distribution; see the fork release section of PUBLISH.md in the checkout.
 
+## Install this fork
+
+| Platform | Download and setup | Verify |
+|---|---|---|
+| macOS ARM64 | Use the macOS MCPB and matching deployment archive from the [Mac and Windows release](https://github.com/HuYang-s/desktopcommandermcp/releases/tag/fork-v0.3.4-1515d6170216). Follow the [macOS tunnel guide](deploy/mac/README.md). | Check the MCP server identity and tool inventory with the tunnel guide. |
+| Windows x64 | Build from this checkout with Node.js 22.12+ using `npm ci` and `npm run build`. The earlier Windows MCPB contains an older dependency. Follow the [Windows tunnel guide](deploy/windows/README.md). | Check the installed worker with the Windows guide. |
+| Linux x86-64 headless | Use the [Linux release and matching deployment archive](https://github.com/HuYang-s/desktopcommandermcp/releases/tag/linux-v0.3.4-ddfcb49b3dff). | Follow the [health check for that exact source revision](https://github.com/HuYang-s/desktopcommandermcp/blob/ddfcb49/deploy/linux/README.md). |
+
+For local clients, run `node deploy/multi-client/local-config.mjs` from the built checkout to generate its stdio configuration. For recurring system diagnostics, see [device-owner preauthorization](deploy/multi-client/WEB-CONNECTORS.md#owner-preauthorization-no-per-operation-confirmation).
+
 ## Table of Contents
 
 - [About this fork](#about-this-fork)
@@ -46,6 +56,8 @@ The local worker runs with the permissions of the operating-system account that 
 - [License](#license)
 
 ## Quick start
+
+The following npm commands install the upstream distribution. For this fork, use the platform table above.
 
 **Requirements:** Node.js version 22.12.0 or later and an MCP-compatible client.
 

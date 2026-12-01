@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import os from 'node:os';import path from 'node:path';import {promises as fs} from 'node:fs';import {createHash} from 'node:crypto';
 import {createWorkspaceService} from '../deploy/multi-client/device-workspace.mjs';
 import {dispatchWorkspace} from '../deploy/multi-client/private-workspace-rpc.mjs';
@@ -48,5 +50,26 @@ try{
  const disable=await fetch(ui.url+'/api/direct-disable',{method:'POST',headers,body:JSON.stringify({confirmation:'DISABLE'})});assert.equal(disable.status,200);assert.equal((await disable.json()).enabled,false);
  assert.equal((await task(actor,'after.txt')).status,'pending_local_approval');
  assert((await s.localOperations()).operations.some(x=>x.id===q.requestId&&x.authorizationMode==='preauthorized'));
+ const cli=fileURLToPath(new URL('../deploy/multi-client/device-workspace.mjs',import.meta.url));
+ const activate=()=>spawnSync(process.execPath,[cli,'authorize-diagnostics',other],{
+  env:{...process.env,DC_SHARED_WORKSPACE:workspace,DC_APPROVAL_DIR:approvalDirectory},encoding:'utf8'
+ });
+ const enabled=activate();
+ assert.equal(enabled.status,0,enabled.stderr);
+ assert.deepEqual(JSON.parse(enabled.stdout).operations,['performance_sample','system_inventory']);
+ assert.notEqual(activate().status,0);
+ assert.equal((await task(other,'diagnostics-only.txt')).authorizationMode,'preauthorized');
+ assert.equal((await dispatchWorkspace(s,other,'desktop_request',{action:'open_workspace'})).status,'pending_local_approval');
+ assert.equal((await task(actor,'different-client.txt')).status,'pending_local_approval');
+ await s.localDisableDirect();
+ assert.equal((await task(other,'disabled.txt')).status,'pending_local_approval');
+ const enableUrl=ui.url+'/api/authorize-diagnostics';
+ const body=JSON.stringify({clientId:other});
+ assert.equal((await fetch(enableUrl,{method:'POST',body,headers:{'Content-Type':'application/json'}})).status,401);
+ const renewed=await fetch(enableUrl,{method:'POST',headers,body});
+ assert.equal(renewed.status,200);
+ assert.deepEqual((await renewed.json()).operations,['performance_sample','system_inventory']);
+ await assert.rejects(dispatchWorkspace(s,actor,'localAuthorizeDiagnostics',{clientId:actor}));
+ await s.localDisableDirect();
  console.log('PASS scoped direct task execution, native launch fixture, rate cap, v1 approval fallback, v2 synthetic capture and hash-checked overwrite, new file and copy, old pending unchanged, other client isolation, local disable');
 }finally{if(ui)await ui.close();await fs.rm(d,{recursive:true,force:true});}

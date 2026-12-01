@@ -20,7 +20,9 @@ async function load(quiet=false){
  refreshing=true;
  try{
   const data=await api('/api/operations'),items=data.operations;
-  const direct=await api('/api/direct-policy');$('direct-state').textContent=direct.enabled?(direct.version===2?'全部现有操作免逐次审批':'常规操作免逐次审批')+' · '+direct.authorizedClients+' 个客户端 · 到期 '+new Date(direct.expiresAt).toLocaleString():'已关闭 · 需要逐次审批';$('direct-disable').disabled=!direct.enabled;
+  const direct=await api('/api/direct-policy');$('direct-state').textContent=direct.enabled?({1:'常规操作免逐次审批',2:'全部现有操作免逐次审批',3:'仅系统清单和性能采样免逐次审批'}[direct.version])+' · '+direct.authorizedClients+' 个客户端 · 到期 '+new Date(direct.expiresAt).toLocaleString():'已关闭 · 需要逐次审批';$('direct-disable').disabled=!direct.configured;
+  $('diagnostics-policy').hidden=direct.configured;
+  $('diagnostics-enable').disabled=direct.configured;
   const pending=items.filter(x=>x.status==='pending_local_approval'),running=items.filter(x=>active(x.status)),history=items.filter(x=>x.status!=='pending_local_approval'&&!active(x.status));
   $('stats').replaceChildren();
   for(const [label,value] of [['待审批',pending.length],['执行中 / 待核实',running.length],['历史',history.length],['本机平台',data.platform]]){
@@ -82,6 +84,16 @@ $('local-task-create').onclick=async()=>{
  catch(e){message(e.message);}
  finally{busy=false;$('local-task-create').disabled=false;}
  if(r){filter='pending';for(const b of document.querySelectorAll('[data-filter]'))b.setAttribute('aria-pressed',String(b.dataset.filter==='pending'));await load();await show(r.requestId);message('已创建本机任务，等待确认。');}
+};
+$('diagnostics-enable').onclick=async()=>{
+ const clientId=$('diagnostics-client').value.trim();
+ if(!/^[A-Za-z0-9_-]{1,128}$/.test(clientId)){message('请输入有效的 OAuth 客户端 ID。');return;}
+ try{
+  await api('/api/authorize-diagnostics',{clientId});
+  $('diagnostics-client').value='';
+  await load();
+  message('该客户端已获准在 24 小时内执行系统清单和性能采样。');
+ }catch(e){message(e.message);}
 };
 $('direct-disable').onclick=async()=>{try{await api('/api/direct-disable',{confirmation:'DISABLE'});await load();message('已关闭本机直接执行，新任务恢复审批。');}catch(e){message(e.message);}};
 let windowSelected=null,windowExpires=0;

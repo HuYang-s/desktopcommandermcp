@@ -6,6 +6,14 @@
 2. 填入 Mac 专用的 Tunnel ID，并将 MCP 命令中的 Node.js 与 `dist/index.js` 路径改为本机绝对路径。
 3. 构建项目，确认 MCP 命令使用 Node.js 的 `--import` 预加载 `dist/runtime/tunnel-worker-env.js`，并启用 `--managed-shutdown`。预加载模块清理隧道认证环境变量，但不提供操作系统级权限隔离。
 
+## 可选：以 Root 权限运行 MCP Worker
+
+在 Desktop Commander Manager 的“管理器设置”中启用“以 Root 权限运行 MCP Worker”，然后重新启动对应隧道。只有 MCP Worker 通过 sudo 提权；Manager 和 Tunnel Client 仍以当前登录用户运行。首次需要授权时，macOS 会显示原生隐藏密码对话框；密码只传递给 sudo，不会写入配置、日志或 Keychain。取消对话框会使启动失败。
+
+此模式会以 /var/root 作为 Worker 的主目录，并可能授予其系统范围的文件、进程和配置访问能力。只对可信的 Desktop Commander 项目启用。关闭选项并重新启动隧道后，Manager 会移除 Root Worker 启动包装脚本并恢复普通用户权限。
+
+sudo 授权缓存仍遵循 macOS 当前系统策略；本功能不会修改 sudoers、延长或永久保存管理员密码。需要长期提权策略时，应由设备管理员单独评估和配置，不要通过应用自动修改系统授权策略。
+
 ## 启动
 
 ```zsh

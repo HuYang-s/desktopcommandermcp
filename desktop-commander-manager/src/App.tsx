@@ -639,6 +639,19 @@ function App() {
                   <div className="field-hint">启用后仅 MCP Worker 通过 gsudo 提权；管理器和 Tunnel Client 仍以当前用户运行。首次提权或授权缓存失效时，Windows 可能要求确认。请仅对可信项目启用。</div>
                 </>
               )}
+              {bootstrap.platform === "macos" && (
+                <>
+                  <label className="field-label">
+                    <input
+                      type="checkbox"
+                      checked={settingsDraft?.runAsAdmin ?? false}
+                      onChange={(event) => setSettingsDraft((d) => d ? { ...d, runAsAdmin: event.target.checked } : d)}
+                    />
+                    以 Root 权限运行 MCP Worker
+                  </label>
+                  <div className="field-hint">仅 MCP Worker 通过 macOS sudo 提权；管理器和 Tunnel Client 仍以当前用户运行。需要授权时会弹出系统密码输入框，密码不会保存；授权缓存有效期遵循 macOS sudo 系统策略。Root Worker 可访问系统级文件、进程和配置，请仅对可信项目启用。</div>
+                </>
+              )}
               <label className="field-label">日志面板最低显示级别</label><select className="field-input" value={settingsDraft?.logLevel ?? "info"} onChange={(event) => setSettingsDraft((d) => d ? { ...d, logLevel: event.target.value } : d)}><option value="info">Info</option><option value="debug">Debug</option><option value="warn">Warn</option><option value="error">Error</option></select></div><div className="panel-card settings-card"><div className="section-heading"><div><h3>本地存储位置</h3><p>管理器配置与运行日志保存在当前用户目录</p></div><FolderOpen size={18} className="muted-icon" /></div><div className="path-block"><span>配置目录</span><code>{bootstrap.configDir}</code></div><div className="path-block"><span>日志目录</span><code>{bootstrap.logsDir}</code></div><div className="settings-note"><ShieldCheck size={17} /><span>API Key 由操作系统凭据库管理，不保存在上述目录。</span></div></div></div>
             </>
           )}

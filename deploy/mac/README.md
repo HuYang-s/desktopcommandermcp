@@ -14,6 +14,8 @@
 
 sudo 授权缓存仍遵循 macOS 当前系统策略；本功能不会修改 sudoers、延长或永久保存管理员密码。需要长期提权策略时，应由设备管理员单独评估和配置，不要通过应用自动修改系统授权策略。
 
+Manager 启动隧道时会读取 macOS 当前系统 HTTP/HTTPS 代理设置，并仅在进程环境尚未显式指定代理时，将代理传递给受管的 Tunnel Client；本机回环地址保持绕过代理。显式设置的 HTTP_PROXY、HTTPS_PROXY 和 NO_PROXY 优先级更高。
+
 ## 启动
 
 ```zsh

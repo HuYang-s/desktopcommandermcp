@@ -25,6 +25,81 @@ fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
+fn parse_scutil_proxy_output(output: &str) -> (Option<String>, Option<String>) {
+    let values: HashMap<String, String> = output
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            Some((key.trim().to_string(), value.trim().to_string()))
+        })
+        .collect();
+
+    let proxy = |prefix: &str, scheme: &str| -> Option<String> {
+        if values.get(&format!("{prefix}Enable"))? != "1" {
+            return None;
+        }
+        let host = values.get(&format!("{prefix}Proxy"))?;
+        let port = values.get(&format!("{prefix}Port"))?.parse::<u16>().ok()?;
+        if host.is_empty() || port == 0 {
+            return None;
+        }
+        let host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host.to_string()
+        };
+        Some(format!("{scheme}://{host}:{port}"))
+    };
+
+    let mut http = proxy("HTTP", "http");
+    let mut https = proxy("HTTPS", "http");
+    if http.is_none() && https.is_none() {
+        if let Some(socks) = proxy("SOCKS", "socks5h") {
+            http = Some(socks.clone());
+            https = Some(socks);
+        }
+    } else {
+        let fallback = https.clone().or_else(|| http.clone());
+        if http.is_none() {
+            http = fallback.clone();
+        }
+        if https.is_none() {
+            https = fallback;
+        }
+    }
+    (http, https)
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_system_proxy(command: &mut Command) {
+    let output = match Command::new("/usr/sbin/scutil").arg("--proxy").output() {
+        Ok(output) if output.status.success() => output,
+        _ => return,
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (http_proxy, https_proxy) = parse_scutil_proxy_output(&text);
+
+    if std::env::var_os("HTTP_PROXY").is_none()
+        && std::env::var_os("http_proxy").is_none()
+    {
+        if let Some(proxy) = http_proxy {
+            command.env("HTTP_PROXY", proxy);
+        }
+    }
+    if std::env::var_os("HTTPS_PROXY").is_none()
+        && std::env::var_os("https_proxy").is_none()
+    {
+        if let Some(proxy) = https_proxy {
+            command.env("HTTPS_PROXY", proxy);
+        }
+    }
+    if std::env::var_os("NO_PROXY").is_none()
+        && std::env::var_os("no_proxy").is_none()
+    {
+        command.env("NO_PROXY", "localhost,127.0.0.1,::1");
+    }
+}
+
 const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_LOG_LINE: usize = 16 * 1024;
 static LOG_LOCK: Mutex<()> = Mutex::new(());
@@ -470,7 +545,7 @@ fn mac_worker_command(
         }
         fs::create_dir_all(config.join("profiles")).map_err(|e| e.to_string())?;
         let wrapper_contents = format!(
-            "#!/bin/sh\\nset -eu\\nexport SUDO_ASKPASS={}\\nexec /usr/bin/env -u CONTROL_PLANE_API_KEY -u OPENAI_API_KEY -u OPENAI_ADMIN_KEY -u OPENAI_ACCESS_TOKEN /usr/bin/sudo -A -- /usr/bin/env -u CONTROL_PLANE_API_KEY -u OPENAI_API_KEY -u OPENAI_ADMIN_KEY -u OPENAI_ACCESS_TOKEN HOME=/var/root USER=root LOGNAME=root {} --import {} {} --offline-startup --managed-shutdown\\n",
+            "#!/bin/sh\nset -eu\nexport SUDO_ASKPASS={}\nexec /usr/bin/env -u CONTROL_PLANE_API_KEY -u OPENAI_API_KEY -u OPENAI_ADMIN_KEY -u OPENAI_ACCESS_TOKEN /usr/bin/sudo -A -- /usr/bin/env -u CONTROL_PLANE_API_KEY -u OPENAI_API_KEY -u OPENAI_ADMIN_KEY -u OPENAI_ACCESS_TOKEN HOME=/var/root USER=root LOGNAME=root {} --import {} {} --offline-startup --managed-shutdown\n",
             shell_quote(&askpass.to_string_lossy()),
             shell_quote(&node.to_string_lossy()),
             shell_quote(&preload_url),
@@ -1034,6 +1109,8 @@ fn start_tunnel_inner(app: &AppHandle, state: &ManagerState, profile_id: &str) -
     };
     command.current_dir(&root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for name in ["CONTROL_PLANE_API_KEY", "OPENAI_API_KEY", "OPENAI_ADMIN_KEY", "OPENAI_ACCESS_TOKEN"] { command.env_remove(name); }
+    #[cfg(target_os = "macos")]
+    apply_macos_system_proxy(&mut command);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1241,6 +1318,34 @@ mod tests {
     }
 
     #[test]
+    fn macos_system_proxy_parser_respects_enabled_http_https_and_socks_fallback() {
+        let output = r#"
+<dictionary> {
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7891
+  HTTPSProxy : 127.0.0.2
+  SOCKSEnable : 1
+  SOCKSPort : 7892
+  SOCKSProxy : 127.0.0.3
+}
+"#;
+        let (http, https) = parse_scutil_proxy_output(output);
+        assert_eq!(http.as_deref(), Some("http://127.0.0.1:7890"));
+        assert_eq!(https.as_deref(), Some("http://127.0.0.2:7891"));
+
+        let socks_only = "<dictionary> {\n  SOCKSEnable : 1\n  SOCKSPort : 7892\n  SOCKSProxy : 127.0.0.3\n}";
+        let (http, https) = parse_scutil_proxy_output(socks_only);
+        assert_eq!(http.as_deref(), Some("socks5h://127.0.0.3:7892"));
+        assert_eq!(https.as_deref(), Some("socks5h://127.0.0.3:7892"));
+
+        let disabled = "<dictionary> {\n  HTTPEnable : 0\n  HTTPPort : 7890\n  HTTPProxy : 127.0.0.1\n}";
+        assert_eq!(parse_scutil_proxy_output(disabled), (None, None));
+    }
+
+    #[test]
     fn credential_status_is_exact_and_fail_closed() {
         assert_eq!(parse_credential_status("An API key is saved for this tunnel.").unwrap(), true);
         assert_eq!(parse_credential_status("No API key is saved for this tunnel.").unwrap(), false);
@@ -1278,7 +1383,7 @@ mod tests {
         fs::create_dir_all(askpass.parent().unwrap()).unwrap();
         fs::create_dir_all(entry.parent().unwrap()).unwrap();
         fs::create_dir_all(preload.parent().unwrap()).unwrap();
-        fs::write(&askpass, "#!/bin/sh\\nexit 1\\n").unwrap();
+        fs::write(&askpass, "#!/bin/sh\nexit 1\n").unwrap();
         fs::set_permissions(&askpass, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(&entry, "").unwrap();
         fs::write(&preload, "").unwrap();
@@ -1290,6 +1395,14 @@ mod tests {
             .join(format!("{profile_id}-root-worker.sh"));
         let wrapper_text = fs::read_to_string(&wrapper).unwrap();
         assert_eq!(command, shell_quote(&wrapper.to_string_lossy()));
+        assert!(wrapper_text.starts_with("#!/bin/sh\nset -eu\n"));
+        assert!(!wrapper_text.contains("\\n"));
+        let shell_syntax = Command::new("/bin/sh")
+            .arg("-n")
+            .arg(&wrapper)
+            .status()
+            .unwrap();
+        assert!(shell_syntax.success(), "generated Root Worker wrapper must pass sh -n");
         assert!(wrapper_text.contains("sudo -A"));
         assert!(wrapper_text.contains("HOME=/var/root USER=root LOGNAME=root"));
         assert!(wrapper_text.contains("OPENAI_ACCESS_TOKEN"));

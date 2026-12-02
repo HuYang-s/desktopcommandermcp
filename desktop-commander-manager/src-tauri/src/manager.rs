@@ -25,6 +25,81 @@ fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
+fn parse_scutil_proxy_output(output: &str) -> (Option<String>, Option<String>) {
+    let values: HashMap<String, String> = output
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            Some((key.trim().to_string(), value.trim().to_string()))
+        })
+        .collect();
+
+    let proxy = |prefix: &str, scheme: &str| -> Option<String> {
+        if values.get(&format!("{prefix}Enable"))? != "1" {
+            return None;
+        }
+        let host = values.get(&format!("{prefix}Proxy"))?;
+        let port = values.get(&format!("{prefix}Port"))?.parse::<u16>().ok()?;
+        if host.is_empty() || port == 0 {
+            return None;
+        }
+        let host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host.to_string()
+        };
+        Some(format!("{scheme}://{host}:{port}"))
+    };
+
+    let mut http = proxy("HTTP", "http");
+    let mut https = proxy("HTTPS", "http");
+    if http.is_none() && https.is_none() {
+        if let Some(socks) = proxy("SOCKS", "socks5h") {
+            http = Some(socks.clone());
+            https = Some(socks);
+        }
+    } else {
+        let fallback = https.clone().or_else(|| http.clone());
+        if http.is_none() {
+            http = fallback.clone();
+        }
+        if https.is_none() {
+            https = fallback;
+        }
+    }
+    (http, https)
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_system_proxy(command: &mut Command) {
+    let output = match Command::new("/usr/sbin/scutil").arg("--proxy").output() {
+        Ok(output) if output.status.success() => output,
+        _ => return,
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (http_proxy, https_proxy) = parse_scutil_proxy_output(&text);
+
+    if std::env::var_os("HTTP_PROXY").is_none()
+        && std::env::var_os("http_proxy").is_none()
+    {
+        if let Some(proxy) = http_proxy {
+            command.env("HTTP_PROXY", proxy);
+        }
+    }
+    if std::env::var_os("HTTPS_PROXY").is_none()
+        && std::env::var_os("https_proxy").is_none()
+    {
+        if let Some(proxy) = https_proxy {
+            command.env("HTTPS_PROXY", proxy);
+        }
+    }
+    if std::env::var_os("NO_PROXY").is_none()
+        && std::env::var_os("no_proxy").is_none()
+    {
+        command.env("NO_PROXY", "localhost,127.0.0.1,::1");
+    }
+}
+
 const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_LOG_LINE: usize = 16 * 1024;
 static LOG_LOCK: Mutex<()> = Mutex::new(());
@@ -436,6 +511,66 @@ fn yaml_quote(value: &str) -> String {
     format!("\"{escaped}\"")
 }
 
+fn mac_worker_command(
+    root: &Path,
+    config: &Path,
+    profile_id: &str,
+    node: &Path,
+    entry: &Path,
+    preload: &Path,
+    run_as_admin: bool,
+) -> Result<String, String> {
+    validate_profile_id(profile_id)?;
+    let preload_url = url::Url::from_file_path(preload)
+        .map_err(|_| "无法将 Worker 预加载路径转换为 file URL".to_string())?
+        .to_string();
+    let wrapper = config
+        .join("profiles")
+        .join(format!("{profile_id}-root-worker.sh"));
+    if run_as_admin {
+        let askpass = root.join("deploy/mac/desktop-commander-askpass.sh");
+        if !askpass.is_file() {
+            return Err("macOS 管理员授权脚本不存在".to_string());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&askpass)
+                .map_err(|e| e.to_string())?
+                .permissions()
+                .mode();
+            if mode & 0o111 == 0 {
+                return Err("macOS 管理员授权脚本不可执行".to_string());
+            }
+        }
+        fs::create_dir_all(config.join("profiles")).map_err(|e| e.to_string())?;
+        let wrapper_contents = format!(
+            "#!/bin/sh\nset -eu\nexport SUDO_ASKPASS={}\nexec /usr/bin/env -u CONTROL_PLANE_API_KEY -u OPENAI_API_KEY -u OPENAI_ADMIN_KEY -u OPENAI_ACCESS_TOKEN /usr/bin/sudo -A -- /usr/bin/env -u CONTROL_PLANE_API_KEY -u OPENAI_API_KEY -u OPENAI_ADMIN_KEY -u OPENAI_ACCESS_TOKEN HOME=/var/root USER=root LOGNAME=root {} --import {} {} --offline-startup --managed-shutdown\n",
+            shell_quote(&askpass.to_string_lossy()),
+            shell_quote(&node.to_string_lossy()),
+            shell_quote(&preload_url),
+            shell_quote(&entry.to_string_lossy())
+        );
+        fs::write(&wrapper, wrapper_contents)
+            .map_err(|e| format!("写入 macOS Root Worker 启动脚本失败: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("设置 macOS Root Worker 启动脚本权限失败: {e}"))?;
+        }
+        Ok(shell_quote(&wrapper.to_string_lossy()))
+    } else {
+        let _ = fs::remove_file(wrapper);
+        Ok(format!(
+            "/usr/bin/env -u CONTROL_PLANE_API_KEY -u OPENAI_API_KEY -u OPENAI_ADMIN_KEY -u OPENAI_ACCESS_TOKEN {} --import {} {} --offline-startup --managed-shutdown",
+            shell_quote(&node.to_string_lossy()),
+            shell_quote(&preload_url),
+            shell_quote(&entry.to_string_lossy())
+        ))
+    }
+}
+
 fn mac_profile_file(app: &AppHandle, profile: &Profile, settings: &Settings) -> Result<PathBuf, String> {
     let (config, _) = app_dirs(app)?;
     let root = PathBuf::from(&profile.project_root);
@@ -445,16 +580,15 @@ fn mac_profile_file(app: &AppHandle, profile: &Profile, settings: &Settings) -> 
     if !entry.is_file() || !preload.is_file() {
         return Err("Desktop Commander 尚未构建，请先在项目目录执行 npm run build".to_string());
     }
-    let command = format!(
-        "/usr/bin/env -u CONTROL_PLANE_API_KEY -u OPENAI_API_KEY -u OPENAI_ADMIN_KEY {} --import {} {} --offline-startup --managed-shutdown",
-        shell_quote(&node.to_string_lossy()),
-        shell_quote(
-            &url::Url::from_file_path(&preload)
-                .map_err(|_| "无法将 Worker 预加载路径转换为 file URL".to_string())?
-                .to_string(),
-        ),
-        shell_quote(&entry.to_string_lossy())
-    );
+    let command = mac_worker_command(
+        &root,
+        &config,
+        &profile.id,
+        &node,
+        &entry,
+        &preload,
+        settings.run_as_admin,
+    )?;
     let contents = format!(
         "config_version: 1\ncontrol_plane:\n  base_url: \"https://api.openai.com\"\n  tunnel_id: {}\n  api_key: \"env:CONTROL_PLANE_API_KEY\"\nhealth:\n  listen_addr: \"127.0.0.1:0\"\nadmin_ui:\n  open_browser: false\nlog:\n  level: info\n  format: json\nmcp:\n  commands:\n    - channel: main\n      command: {}\n",
         yaml_quote(&profile.tunnel_id),
@@ -975,6 +1109,8 @@ fn start_tunnel_inner(app: &AppHandle, state: &ManagerState, profile_id: &str) -
     };
     command.current_dir(&root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for name in ["CONTROL_PLANE_API_KEY", "OPENAI_API_KEY", "OPENAI_ADMIN_KEY", "OPENAI_ACCESS_TOKEN"] { command.env_remove(name); }
+    #[cfg(target_os = "macos")]
+    apply_macos_system_proxy(&mut command);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1182,6 +1318,34 @@ mod tests {
     }
 
     #[test]
+    fn macos_system_proxy_parser_respects_enabled_http_https_and_socks_fallback() {
+        let output = r#"
+<dictionary> {
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7891
+  HTTPSProxy : 127.0.0.2
+  SOCKSEnable : 1
+  SOCKSPort : 7892
+  SOCKSProxy : 127.0.0.3
+}
+"#;
+        let (http, https) = parse_scutil_proxy_output(output);
+        assert_eq!(http.as_deref(), Some("http://127.0.0.1:7890"));
+        assert_eq!(https.as_deref(), Some("http://127.0.0.2:7891"));
+
+        let socks_only = "<dictionary> {\n  SOCKSEnable : 1\n  SOCKSPort : 7892\n  SOCKSProxy : 127.0.0.3\n}";
+        let (http, https) = parse_scutil_proxy_output(socks_only);
+        assert_eq!(http.as_deref(), Some("socks5h://127.0.0.3:7892"));
+        assert_eq!(https.as_deref(), Some("socks5h://127.0.0.3:7892"));
+
+        let disabled = "<dictionary> {\n  HTTPEnable : 0\n  HTTPPort : 7890\n  HTTPProxy : 127.0.0.1\n}";
+        assert_eq!(parse_scutil_proxy_output(disabled), (None, None));
+    }
+
+    #[test]
     fn credential_status_is_exact_and_fail_closed() {
         assert_eq!(parse_credential_status("An API key is saved for this tunnel.").unwrap(), true);
         assert_eq!(parse_credential_status("No API key is saved for this tunnel.").unwrap(), false);
@@ -1203,6 +1367,82 @@ mod tests {
         }
         assert_eq!(redact_sensitive("normal  log"), "normal  log");
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_admin_worker_uses_private_askpass_wrapper_and_removes_it_when_disabled() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("dc-mac-admin-{}", Uuid::new_v4()));
+        let root = base.join("project with spaces");
+        let config = base.join("manager config");
+        let askpass = root.join("deploy/mac/desktop-commander-askpass.sh");
+        let profile_id = Uuid::new_v4().to_string();
+        let node = PathBuf::from("/Applications/Node Runtime/bin/node");
+        let entry = root.join("dist/index.js");
+        let preload = root.join("dist/runtime/tunnel-worker-env.js");
+        fs::create_dir_all(askpass.parent().unwrap()).unwrap();
+        fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        fs::create_dir_all(preload.parent().unwrap()).unwrap();
+        fs::write(&askpass, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&askpass, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&entry, "").unwrap();
+        fs::write(&preload, "").unwrap();
+
+        let command =
+            mac_worker_command(&root, &config, &profile_id, &node, &entry, &preload, true).unwrap();
+        let wrapper = config
+            .join("profiles")
+            .join(format!("{profile_id}-root-worker.sh"));
+        let wrapper_text = fs::read_to_string(&wrapper).unwrap();
+        assert_eq!(command, shell_quote(&wrapper.to_string_lossy()));
+        assert!(wrapper_text.starts_with("#!/bin/sh\nset -eu\n"));
+        assert!(!wrapper_text.contains("\\n"));
+        let shell_syntax = Command::new("/bin/sh")
+            .arg("-n")
+            .arg(&wrapper)
+            .status()
+            .unwrap();
+        assert!(shell_syntax.success(), "generated Root Worker wrapper must pass sh -n");
+        assert!(wrapper_text.contains("sudo -A"));
+        assert!(wrapper_text.contains("HOME=/var/root USER=root LOGNAME=root"));
+        assert!(wrapper_text.contains("OPENAI_ACCESS_TOKEN"));
+        assert!(wrapper_text.contains("desktop-commander-askpass.sh"));
+        assert_eq!(
+            fs::metadata(&wrapper).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        let normal =
+            mac_worker_command(&root, &config, &profile_id, &node, &entry, &preload, false)
+                .unwrap();
+        assert!(normal.contains("/usr/bin/env"));
+        assert!(!normal.contains("sudo"));
+        assert!(!wrapper.exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_admin_worker_fails_closed_when_askpass_is_missing() {
+        let base = std::env::temp_dir().join(format!("dc-mac-admin-missing-{}", Uuid::new_v4()));
+        let root = base.join("project");
+        let config = base.join("config");
+        fs::create_dir_all(&root).unwrap();
+        let profile_id = Uuid::new_v4().to_string();
+        let error = mac_worker_command(
+            &root,
+            &config,
+            &profile_id,
+            Path::new("/usr/bin/node"),
+            &root.join("dist/index.js"),
+            &root.join("dist/runtime/tunnel-worker-env.js"),
+            true,
+        )
+        .unwrap_err();
+        assert!(error.contains("授权脚本不存在"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
     #[test]
     fn settings_default_is_usable() {
         let settings = Settings::default();

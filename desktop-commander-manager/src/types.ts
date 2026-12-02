@@ -15,6 +15,7 @@ export interface Settings {
   nodePath: string;
   tunnelClientPath: string;
   logLevel: string;
+  runAsAdmin: boolean;
 }
 
 export interface Bootstrap {

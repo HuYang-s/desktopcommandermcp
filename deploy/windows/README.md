@@ -52,7 +52,17 @@ npm.cmd run build
 .\deploy\windows\manage-windows-tunnel-credentials.ps1 -TunnelId 'tunnel_REPLACE_WITH_WINDOWS_ID' -Action Delete
 ```
 
-`Save` 或 `Update` 会覆盖同一 Tunnel ID 下的旧密钥。`Delete` 只删除该 Tunnel ID 对应的凭据。MCP worker 预加载模块会清除继承的 OpenAI 运行密钥及 CONTROL_PLANE_ 环境变量。这个措施只隔离环境变量；MCP worker 仍使用当前 Windows 用户的 OS 权限。建议专用普通用户、限制项目目录、仅在信任的 ChatGPT 工作区授权并保留适当的工具调用审批。
+`Save` 或 `Update` 会覆盖同一 Tunnel ID 下的旧密钥。`Delete` 只删除该 Tunnel ID 对应的凭据。MCP worker 预加载模块会清除继承的 OpenAI 运行密钥及 CONTROL_PLANE_ 环境变量。这个措施只隔离环境变量；MCP Worker 默认使用当前 Windows 用户权限。若安装 gsudo 并在 Desktop Commander Manager 的“设置”中启用“以管理员权限运行 MCP Worker”，管理器会仅给 Worker 的 Node.js 进程提权，Tunnel Client 和管理器本身仍以当前用户权限运行。提权 Worker 可以访问系统级文件、注册表和进程，风险显著增加；仅对可信项目和可信 ChatGPT 工作区启用，并保留工具调用审批。gsudo 的授权缓存应保持有限时长；不要使用无限期、允许所有进程使用的缓存，也不要关闭 Windows UAC。
+
+安装与缓存配置（保留 Windows UAC，缓存闲置 5 分钟后失效）：
+
+```powershell
+winget install --id gerardog.gsudo --exact
+gsudo config CacheMode Auto
+gsudo config CacheDuration 00:05:00
+```
+
+
 
 脚本会执行官方 doctor，然后启动 tunnel-client。健康接口只绑定 127.0.0.1。关闭窗口或 Ctrl+C 可停止；不需要公网端口转发或关闭防火墙。云端 ChatGPT 的自定义 MCP 配置选择「隧道」，使用 Windows 对应的 ID，依照组织授权创建独立插件。此处的隧道运行授权应由 OpenAI 侧管理；不要将 API Key 写入插件描述、命令行、仓库或脚本。
 

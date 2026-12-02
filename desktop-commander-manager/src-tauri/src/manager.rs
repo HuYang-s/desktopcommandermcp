@@ -139,6 +139,8 @@ pub struct Settings {
     pub node_path: String,
     pub tunnel_client_path: String,
     pub log_level: String,
+    #[serde(default)]
+    pub run_as_admin: bool,
 }
 
 #[derive(Serialize)]
@@ -225,6 +227,7 @@ fn default_settings() -> Settings {
         node_path: "node".to_string(),
         tunnel_client_path: String::new(),
         log_level: "info".to_string(),
+        run_as_admin: false,
     }
 }
 
@@ -749,6 +752,7 @@ pub fn save_settings(app: AppHandle, state: State<'_, ManagerState>, settings: S
         node_path: if settings.node_path.trim().is_empty() { "node".to_string() } else { settings.node_path },
         tunnel_client_path: settings.tunnel_client_path,
         log_level: settings.log_level,
+        run_as_admin: settings.run_as_admin,
     };
     let (config, _) = app_dirs(&app)?;
     write_json(&settings_path(&config), &normalized)?;
@@ -957,6 +961,9 @@ fn start_tunnel_inner(app: &AppHandle, state: &ManagerState, profile_id: &str) -
             .arg("-ProjectRoot")
             .arg(&profile.project_root)
             .arg("-NonInteractive");
+        if settings.run_as_admin {
+            cmd.arg("-RunAsAdmin");
+        }
         cmd.arg("-TunnelClient").arg(&client).arg("-NodePath").arg(&node);
         cmd
     } else {
@@ -1201,6 +1208,29 @@ mod tests {
         let settings = Settings::default();
         assert_eq!(settings.node_path, "node");
         assert_eq!(settings.log_level, "info");
+        assert!(!settings.run_as_admin);
+    }
+
+    #[test]
+    fn legacy_settings_default_admin_mode_to_disabled() {
+        let legacy = serde_json::json!({
+            "defaultProjectRoot": "C:/fixture",
+            "nodePath": "node",
+            "tunnelClientPath": "",
+            "logLevel": "info"
+        });
+        let settings: Settings = serde_json::from_value(legacy).unwrap();
+        assert!(!settings.run_as_admin);
+    }
+
+    #[test]
+    fn admin_mode_setting_round_trips() {
+        let mut settings = Settings::default();
+        settings.run_as_admin = true;
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value.get("runAsAdmin").and_then(Value::as_bool), Some(true));
+        let restored: Settings = serde_json::from_value(value).unwrap();
+        assert!(restored.run_as_admin);
     }
     #[test]
     fn atomic_json_and_duplicate_profiles() {

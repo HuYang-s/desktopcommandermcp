@@ -58,7 +58,13 @@ test('named brace options select one semantics and preserve the default vector',
   assert.deepEqual(braceWords(unquotedChars('python{2..3..-1}'), { semantics: 'zsh' }), ['python3', 'python2']);
 });
 
-test('known Bash5.2 retains the generated backslash slot without changing legacy or Bash5.3', async () => {
+test('Bash 5.1 capability detection selects the native backslash-slot reading', { skip: !fs.existsSync('/bin/bash') }, async () => {
+  const version = spawnSync('/bin/bash', ['--version'], { encoding: 'utf8', timeout: 1000 });
+  if (!/^GNU bash, version 5\.1(?:\D|$)/.test(version.stdout)) return;
+  assert.equal(await posixBraceSemantics('/bin/bash'), 'bash5.2');
+});
+
+test('known Bash5.1 and Bash5.2 retain the generated backslash slot without changing legacy or Bash5.3', async () => {
   const { braceWords, unquotedChars } = await import('../dist/utils/brace-expansion.js');
   const chars = unquotedChars('x{Z..a}');
   const legacy = ['xZ', 'x[', 'x]', 'x^', 'x_', 'x`', 'xa'];

@@ -140,6 +140,8 @@ async function loadInChrome(chromePath, html) {
             '--disable-gpu',
             '--no-first-run',
             '--no-default-browser-check',
+            // The test uses loopback HTTP servers; do not route them through a machine-wide proxy.
+            '--no-proxy-server',
             // The runner's temporary home has no login keychain: without a mock one, macOS Chrome waits
             // for it and prints nothing (puppeteer passes the same flag)
             '--use-mock-keychain',

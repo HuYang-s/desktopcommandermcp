@@ -10,4 +10,6 @@ for (const name of Object.keys(process.env)) {
     delete process.env[name];
   }
 }
+// Managed transports need enough margin to serialize and deliver a response.
+process.env.DC_MANAGED_TRANSPORT = "1";
 export {};

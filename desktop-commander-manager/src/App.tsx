@@ -545,7 +545,7 @@ function App() {
                     const runtime = managedTunnels.find((item) => item.profileId === profile.id);
                     const running = runtime?.running;
                     const active = running || runtime?.recovering || runtime?.restartExhausted;
-                    const ready = instances.some((item) => item.managed && item.profileId === profile.id && item.mcp.ok && item.mcp.exact_tool_names === true);
+                    const ready = instances.some((item) => item.managed && item.profileId === profile.id && item.mcp.ok && item.mcp.exact_tool_names === true && item.transport?.ok === true);
                     const external = instances.some((item) => item.mcp.server === "desktop-commander" && !item.managed);
                     return (
                       <article className={selectedProfileId === profile.id ? "profile-card selected" : "profile-card"} key={profile.id}>
@@ -673,7 +673,7 @@ function MetricCard({ icon: Icon, label, value, note, tone = "neutral" }: { icon
 
 function InstanceRow({ instance, onDiagnose }: { instance: TunnelInstance; onDiagnose: () => void }) {
   const isTarget = instance.mcp.server === "desktop-commander";
-  return <div className="instance-row"><div className={isTarget ? "instance-symbol target" : "instance-symbol"}>{isTarget ? <Command size={17} /> : <Terminal size={17} />}</div><div className="instance-main"><strong>{instance.mcp.server || "未知 MCP 服务"}</strong><span>PID {instance.pid} <i /> 127.0.0.1:{instance.port}</span></div><span className={instance.mcp.ok && isTarget ? "status-chip status-live" : "status-chip status-muted"}><span />{instance.mcp.ok && isTarget ? "健康" : isTarget ? "待诊断" : "外部实例"}</span><button className="text-button" onClick={onDiagnose}>诊断 <ChevronRight size={14} /></button></div>;
+  return <div className="instance-row"><div className={isTarget ? "instance-symbol target" : "instance-symbol"}>{isTarget ? <Command size={17} /> : <Terminal size={17} />}</div><div className="instance-main"><strong>{instance.mcp.server || "未知 MCP 服务"}</strong><span>PID {instance.pid} <i /> 127.0.0.1:{instance.port}{instance.transport?.poll_age_seconds != null ? " · 最近轮询 " + instance.transport.poll_age_seconds + "秒前" : ""}</span></div><span className={instance.mcp.ok && instance.transport?.ok === true && isTarget ? "status-chip status-live" : "status-chip status-muted"}><span />{instance.mcp.ok && instance.transport?.ok === true && isTarget ? "健康" : isTarget ? (instance.transport?.ok === false ? "传输异常" : "待诊断") : "外部实例"}</span><button className="text-button" onClick={onDiagnose}>诊断 <ChevronRight size={14} /></button></div>;
 }
 
 function EmptyState({ title, detail, action, onAction }: { title: string; detail: string; action?: string; onAction?: () => void }) {

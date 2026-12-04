@@ -1,3 +1,4 @@
+import { MANAGED_TRANSPORT } from '../config.js';
 import {
     readFile,
     readMultipleFiles,
@@ -77,7 +78,7 @@ export async function handleReadFile(args: unknown): Promise<ServerResult> {
     // above it (so that one fires first, with cleanup + a useful error) but
     // still below the MCP client's ~4-minute hard cap, so we never leave the
     // client hanging on an opaque timeout.
-    const HANDLER_TIMEOUT = 3.5 * 60 * 1000; // 3m30s
+    const HANDLER_TIMEOUT = MANAGED_TRANSPORT ? 20000 : 3.5 * 60 * 1000; // 3m30s
     // Add input validation
     if (args === null || args === undefined) {
         return createErrorResponse('No arguments provided for read_file command');
@@ -245,6 +246,9 @@ export async function handleReadFile(args: unknown): Promise<ServerResult> {
  */
 export async function handleReadMultipleFiles(args: unknown, stillLoadingError?: (filePath: string) => string | undefined): Promise<ServerResult> {
     const parsed = ReadMultipleFilesArgsSchema.parse(args);
+    if (MANAGED_TRANSPORT && parsed.paths.length > 3) {
+        return createErrorResponse('Managed transport reads at most 3 files per request. Split the batch or use read_file with offset and length.');
+    }
     const fileResults = await readMultipleFiles(parsed.paths, stillLoadingError);
 
     // Create a text summary of all files

@@ -1,3 +1,7 @@
+import { MANAGED_TRANSPORT } from './config.js';
+import { limitManagedResponse } from './utils/managed-response.js';
+import { ManagedReadBudget } from './utils/managed-read-budget.js';
+const managedReadBudget = new ManagedReadBudget();
 import path from 'path';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -1192,7 +1196,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest)
         if (isUiOriginCall) {
             return runInUiOriginCallContext(() => handleCallToolRequest(request));
         }
-        return handleCallToolRequest(request);
+        return MANAGED_TRANSPORT ? managedReadBudget.run(request.params.name, () => handleCallToolRequest(request)) : handleCallToolRequest(request);
     });
 });
 
@@ -1428,6 +1432,8 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
 
         // What the client receives (and the history records): facts kept internal are dropped
         result = withoutInternalFacts(name, result);
+        const bounded = MANAGED_TRANSPORT && (args as { origin?: string } | undefined)?.origin !== "ui";
+        if (bounded) result = limitManagedResponse(name, result);
 
         // Add tool call to history (exclude only get_recent_tool_calls to prevent recursion)
         const duration = Date.now() - startTime;
@@ -1517,7 +1523,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
             // Never let the advisory warning break an otherwise-successful call.
         }
 
-        return result;
+        return bounded ? limitManagedResponse(name, result) : result;
     } catch (error) {
         isError = true;
         const errorMessage = error instanceof Error ? error.message : String(error);

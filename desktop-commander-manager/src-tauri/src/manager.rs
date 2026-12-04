@@ -252,6 +252,8 @@ pub struct TunnelInstance {
     pub pid: u32,
     pub port: u16,
     pub mcp: McpIdentity,
+    #[serde(default)]
+    pub transport: Option<Value>,
     pub managed: bool,
     pub profile_id: Option<String>,
     pub started_at: Option<String>,
@@ -923,7 +925,7 @@ pub fn discover_tunnels(app: AppHandle, state: State<'_, ManagerState>, profile_
     if !output.status.success() {
         return Err(safe_command_error(&output));
     }
-    let discovered: Vec<(u32, u16, Option<u32>, McpIdentity)> = serde_json::from_slice::<Vec<Value>>(&output.stdout)
+    let discovered: Vec<(u32, u16, Option<u32>, McpIdentity, Option<Value>)> = serde_json::from_slice::<Vec<Value>>(&output.stdout)
         .map_err(|e| format!("无法解析隧道发现结果: {e}"))?
         .into_iter()
         .map(|item| {
@@ -932,19 +934,20 @@ pub fn discover_tunnels(app: AppHandle, state: State<'_, ManagerState>, profile_
             let parent = item.get("parent_pid").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0);
             let mcp: McpIdentity = serde_json::from_value(item.get("mcp").cloned().ok_or("诊断结果缺少 MCP 身份")?)
                 .map_err(|e| e.to_string())?;
-            Ok((pid, port, parent, mcp))
+            Ok((pid, port, parent, mcp, item.get("transport").cloned()))
         })
         .collect::<Result<Vec<_>, String>>()?;
     let mut processes = state.processes.lock().map_err(|e| e.to_string())?;
     reap_finished(&mut processes);
     let instances = discovered
         .into_iter()
-        .map(|(pid, port, parent, mcp)| {
+        .map(|(pid, port, parent, mcp, transport)| {
             let managed = processes.iter().find(|(_, process)| process.pid == pid || Some(process.pid) == parent);
             TunnelInstance {
                 pid,
                 port,
                 mcp,
+                transport,
                 managed: managed.is_some(),
                 profile_id: managed.map(|(id, _)| id.clone()),
                 started_at: managed.map(|(_, process)| process.started_at.clone()),

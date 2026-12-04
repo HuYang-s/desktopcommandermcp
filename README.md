@@ -22,11 +22,13 @@ The local worker runs with the permissions of the operating-system account that 
 
 ## Install this fork
 
+Worker-only releases provide platform-specific MCPB packages. For a Manager installer or the Linux service scripts, choose a release that includes those assets alongside its matching Worker. [Fork releases](https://github.com/HuYang-s/desktopcommandermcp/releases).
+
 | Platform | Download and setup | Verify |
 |---|---|---|
-| macOS ARM64 | Use the macOS MCPB and Manager DMG from the [latest local release](https://github.com/HuYang-s/desktopcommandermcp/releases/latest). Follow the [macOS tunnel guide](https://github.com/HuYang-s/desktopcommandermcp/blob/main/deploy/mac/README.md). | Check the MCP server identity and tool inventory with the tunnel guide. |
-| Windows x64 | Use the Windows MCPB and Manager installer from the [latest local release](https://github.com/HuYang-s/desktopcommandermcp/releases/latest). Follow the [Windows tunnel guide](https://github.com/HuYang-s/desktopcommandermcp/blob/main/deploy/windows/README.md). | Check the installed worker with the Windows guide. |
-| Linux x86-64 headless | Use the Linux headless worker archive from the [latest local release](https://github.com/HuYang-s/desktopcommandermcp/releases/latest). | Follow the [Linux deployment and health-check guide](https://github.com/HuYang-s/desktopcommandermcp/blob/main/deploy/linux/README.md). |
+| macOS ARM64 | The [Manager and Worker release](https://github.com/HuYang-s/desktopcommandermcp/releases/tag/fork-v0.3.4-12b8436b684f) includes the macOS MCPB and Manager DMG. | Check the MCP server identity and tool inventory with the [macOS tunnel guide](https://github.com/HuYang-s/desktopcommandermcp/blob/fork-v0.3.4-12b8436b684f/deploy/mac/README.md). |
+| Windows x64 | The [Manager and Worker release](https://github.com/HuYang-s/desktopcommandermcp/releases/tag/fork-v0.3.4-12b8436b684f) includes the Windows MCPB and Manager installer. | Check the installed Worker with the [Windows tunnel guide](https://github.com/HuYang-s/desktopcommandermcp/blob/fork-v0.3.4-12b8436b684f/deploy/windows/README.md). |
+| Linux x86-64 headless | The [Linux deployment release](https://github.com/HuYang-s/desktopcommandermcp/releases/tag/linux-v0.3.4-ddfcb49b3dff) includes the Linux MCPB, service scripts and checksums. | Follow the [deployment and health-check guide for that release](https://github.com/HuYang-s/desktopcommandermcp/blob/linux-v0.3.4-ddfcb49b3dff/deploy/linux/README.md). |
 
 For local clients, run `node deploy/multi-client/local-config.mjs` from the built checkout to generate its stdio configuration. For recurring system diagnostics, see [device-owner preauthorization](https://github.com/HuYang-s/desktopcommandermcp/blob/main/deploy/multi-client/WEB-CONNECTORS.md#owner-preauthorization-no-per-operation-confirmation).
 

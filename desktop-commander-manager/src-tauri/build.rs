@@ -33,4 +33,6 @@ fn main() {
     println!("cargo:rerun-if-changed={}", package_path.display());
     println!("cargo:rerun-if-changed={}", repository_root.join("src/version.ts").display());
     println!("cargo:rerun-if-changed={}", repository_root.join(".git/HEAD").display());
+    // Keep Tauri's resource/config generation in addition to our release metadata.
+    tauri_build::build();
 }

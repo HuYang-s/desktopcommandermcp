@@ -1,170 +1,47 @@
 #!/usr/bin/env node
-/**
- * Validates that the tools listed in mcpb-bundle/manifest.json match
- * the tools actually provided by the running MCP server
- * 
- * This uses JSON-RPC to query the server directly, avoiding fragile regex parsing.
- */
+/** Compare the MCPB tool inventory to the built server over stdio. */
+import { readFile } from 'node:fs/promises';
+import { connectToServer } from '../test/helpers/mcp-client.js';
+import { createTestEnv } from '../test/helpers/test-env.js';
 
-import { readFile } from 'fs/promises';
-import { join, dirname } from 'path';
-import { fileURLToPath } from 'url';
-import { spawn } from 'child_process';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const rootDir = join(__dirname, '..');
-
-// ANSI color codes for pretty output
-const colors = {
-  reset: '\x1b[0m',
-  red: '\x1b[31m',
-  green: '\x1b[32m',
-  yellow: '\x1b[33m',
-  blue: '\x1b[34m',
-  cyan: '\x1b[36m'
-};
-
-async function extractToolsFromManifest() {
-  const manifestPath = join(rootDir, 'mcpb-bundle', 'manifest.json');
-  const content = await readFile(manifestPath, 'utf-8');
-  const manifest = JSON.parse(content);
-  
-  return manifest.tools.map(tool => tool.name).sort();
-}
-
-async function extractToolsFromServer() {
-  return new Promise((resolve, reject) => {
-    // Start the MCP server
-    const serverPath = join(rootDir, 'dist', 'index.js');
-    const server = spawn('node', [serverPath], {
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
-
-    let output = '';
-    let errorOutput = '';
-    const messages = [];
-
-    server.stdout.on('data', (data) => {
-      output += data.toString();
-      
-      // Try to parse each line as JSON-RPC message
-      const lines = output.split('\n');
-      output = lines.pop() || ''; // Keep incomplete line
-      
-      for (const line of lines) {
-        if (line.trim()) {
-          try {
-            messages.push(JSON.parse(line));
-          } catch (e) {
-            // Not JSON, might be debug output
-          }
-        }
-      }
-    });
-
-    server.stderr.on('data', (data) => {
-      errorOutput += data.toString();
-    });
-
-    // Step 1: Send initialize request
-    const initRequest = {
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'initialize',
-      params: {
-        protocolVersion: '2024-11-05',
-        capabilities: {},
-        clientInfo: {
-          name: 'validate-tools-sync',
-          version: '1.0.0'
-        }
-      }
-    };
-
-    server.stdin.write(JSON.stringify(initRequest) + '\n');
-
-    // Wait for initialize response, then send tools/list
-    setTimeout(() => {
-      // Step 2: Send tools/list request
-      const toolsRequest = {
-        jsonrpc: '2.0',
-        id: 2,
-        method: 'tools/list',
-        params: {}
-      };
-
-      server.stdin.write(JSON.stringify(toolsRequest) + '\n');
-
-      // Wait for tools/list response
-      setTimeout(() => {
-        server.kill();
-
-        // Find the tools/list response
-        const toolsResponse = messages.find(msg => msg.id === 2 && msg.result);
-
-        if (!toolsResponse) {
-          reject(new Error('No tools/list response received'));
-          return;
-        }
-
-        const tools = toolsResponse.result.tools.map(tool => tool.name).sort();
-        resolve(tools);
-      }, 1000);
-    }, 500);
-
-    server.on('error', (error) => {
-      reject(new Error(`Failed to start server: ${error.message}`));
-    });
-  });
-}
-
-async function main() {
-  console.log(`${colors.cyan}🔍 Validating tool synchronization...${colors.reset}\n`);
-  
+async function readManifest() {
   try {
-    const manifestTools = await extractToolsFromManifest();
-    const serverTools = await extractToolsFromServer();
-    
-    console.log(`${colors.blue}📋 Manifest tools (${manifestTools.length}):${colors.reset}`);
-    manifestTools.forEach(tool => console.log(`   - ${tool}`));
-    
-    console.log(`\n${colors.blue}⚙️  Server tools (${serverTools.length}):${colors.reset}`);
-    serverTools.forEach(tool => console.log(`   - ${tool}`));
-    
-    // Find differences
-    const missingInManifest = serverTools.filter(t => !manifestTools.includes(t));
-    const missingInServer = manifestTools.filter(t => !serverTools.includes(t));
-    
-    console.log('\n' + '='.repeat(60));
-    
-    if (missingInManifest.length === 0 && missingInServer.length === 0) {
-      console.log(`${colors.green}✅ SUCCESS: All tools are in sync!${colors.reset}`);
-      console.log(`${colors.green}   Both manifest.json and server.ts have ${manifestTools.length} tools.${colors.reset}`);
-      process.exit(0);
-    } else {
-      console.log(`${colors.red}❌ MISMATCH DETECTED!${colors.reset}\n`);
-      
-      if (missingInManifest.length > 0) {
-        console.log(`${colors.yellow}⚠️  Tools in server.ts but NOT in manifest.json:${colors.reset}`);
-        missingInManifest.forEach(tool => console.log(`   ${colors.red}✗${colors.reset} ${tool}`));
-        console.log();
-      }
-      
-      if (missingInServer.length > 0) {
-        console.log(`${colors.yellow}⚠️  Tools in manifest.json but NOT in server.ts:${colors.reset}`);
-        missingInServer.forEach(tool => console.log(`   ${colors.red}✗${colors.reset} ${tool}`));
-        console.log();
-      }
-      
-      console.log(`${colors.red}Please update the files to match!${colors.reset}`);
-      process.exit(1);
-    }
-    
+    return await readFile(new URL('../mcpb-bundle/manifest.json', import.meta.url), 'utf8');
   } catch (error) {
-    console.error(`${colors.red}❌ Error:${colors.reset}`, error.message);
-    process.exit(1);
+    if (error.code !== 'ENOENT') throw error;
+    // A source build has no staging directory. Packaging copies the tool
+    // declarations directly from this template.
+    return readFile(new URL('../manifest.template.json', import.meta.url), 'utf8');
   }
 }
 
-main();
+const manifest = JSON.parse(await readManifest());
+const declared = manifest.tools.map(tool => tool.name).sort();
+const sandbox = createTestEnv();
+let client;
+try {
+  client = await connectToServer('validate-tools-sync', sandbox.env);
+  const { tools } = await client.listTools();
+  const actual = tools.map(tool => tool.name).sort();
+  if (declared.length === actual.length && declared.every((name, index) => name === actual[index])) {
+    console.log(`Manifest and running MCP server agree on all ${actual.length} tools.`);
+  } else {
+    console.error('MCP tool inventories differ.');
+    const missing = actual.filter(name => !declared.includes(name));
+    const extra = declared.filter(name => !actual.includes(name));
+    if (missing.length) console.error('Missing from manifest:', missing.join(', '));
+    if (extra.length) console.error('Missing from server:', extra.join(', '));
+    if (!missing.length && !extra.length) {
+      console.error('A tool name occurs a different number of times in the two lists.');
+      console.error('Manifest:', declared.join(', '));
+      console.error('Server:  ', actual.join(', '));
+    }
+    process.exitCode = 1;
+  }
+} finally {
+  try {
+    await client?.close();
+  } finally {
+    sandbox.cleanup();
+  }
+}

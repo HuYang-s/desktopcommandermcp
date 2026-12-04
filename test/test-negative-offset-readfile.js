@@ -96,6 +96,11 @@ async function testNegativeOffset() {
       expectLineNumbers: [50]
     },
     {
+      name: 'A tail longer than the maximum array length returns the available lines',
+      args: { path: TEST_FILE, offset: -(2 ** 32), length: 1 },
+      expectLineNumbers: range(1, 50)
+    },
+    {
       name: 'Large negative offset -100 (beyond file size, length ignored as documented)',
       args: { path: TEST_FILE, offset: -100, length: 10 },
       expectLineNumbers: range(1, 50)

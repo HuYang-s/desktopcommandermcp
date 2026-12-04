@@ -128,6 +128,7 @@ export default async function runTests() {
         `${name}: right after it returns, renaming a new file over the file it read works, got ${renamed.join(', ')}`
       );
     }
+    return streams;
   };
 
   /** Checks that read_file returned `wanted` */
@@ -188,6 +189,20 @@ export default async function runTests() {
       const file = fileOf('utf16-tail.txt', lines, 'utf16le');
       const name = 'read_file offset -5 on a 2000-line UTF-16 file';
       await expectClosed(name, [file], () => handleReadFile({ path: file, offset: -5 }), returns(name, lines.slice(-5)));
+    }
+
+    // LF is the first code unit of the last 8 KiB chunk. The preceding CR
+    // belongs to that LF, and newline-looking bytes inside characters are text.
+    {
+      const long = '漢😊Ċčਁ'.padEnd(4093, '界');
+      const file = fileOf('utf16-large-tail.txt',
+        [...large.slice(0, 60000), `first\r\n${long}\rZ`], 'utf16le');
+      fs.appendFileSync(file, Buffer.from([0x41])); // incomplete final code unit
+      const name = 'read_file offset -3 on a large UTF-16LE file';
+      const streams = await expectClosed(name, [file], () => handleReadFile({ path: file, offset: -3 }),
+        returns(name, ['first', long, 'Z']));
+      const bytesRead = streams.reduce((sum, stream) => sum + stream.bytesRead, 0);
+      check(bytesRead > 0 && bytesRead < 65536, `${name}: the line reader consumed ${bytesRead} bytes`);
     }
 
     // read_multiple_files reads each file up to the 1000-line default

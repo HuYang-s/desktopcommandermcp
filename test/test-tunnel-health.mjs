@@ -23,6 +23,7 @@ const now = Math.floor(Date.now() / 1000);
 let ready = true;
 let poll = now;
 let serverName = 'desktop-commander';
+let serverVersion = '0.3.4';
 let toolNames = Array.from({ length: 25 }, (_, index) => `fixture_${index}`);
 let toolsComplete = true;
 let initialized = true;
@@ -43,7 +44,7 @@ const server = createServer((request, response) => {
     if (responseMode === 'null') { response.end('null'); return; }
     if (responseMode === 'missing') { response.statusCode = 404; response.end(); return; }
     if (responseMode === 'redirect') { response.writeHead(302, { Location: '/healthz' }); response.end(); return; }
-    response.end(JSON.stringify({ status: 'ok', limited, details: { child_state: 'running', evidence: 'same_child', initialize: { ok: initialized, identity_complete: true, server_name: serverName }, tools_list: { ok: true, complete: toolsComplete, partial, tool_names: toolNames } } }));
+    response.end(JSON.stringify({ status: 'ok', limited, details: { child_state: 'running', evidence: 'same_child', initialize: { ok: initialized, identity_complete: true, server_name: serverName, server_version: serverVersion }, tools_list: { ok: true, complete: toolsComplete, partial, tool_names: toolNames } } }));
     return;
   }
   response.statusCode = 404;
@@ -73,7 +74,12 @@ try {
     console.log('PASS listener ownership and mismatched PID rejection.');
   }
   const identityArgs = [...args, '--expected-server', 'desktop-commander', '--expected-tools', '25'];
-  await verify(0, identityArgs, report => { assert.equal(report.mcp_identity.tools_ok, true); assert.equal(report.mcp_identity.inventory_complete, true); assert.deepEqual(report.failures, []); });
+  await verify(0, identityArgs, report => { assert.equal(report.mcp_identity.tools_ok, true); assert.equal(report.mcp_identity.inventory_complete, true); assert.equal(report.mcp_identity.version, '0.3.4'); assert.equal(report.mcp_identity.version_ok, true); assert.deepEqual(report.failures, []); });
+  serverVersion = '0.3.3';
+  await verify(2, identityArgs, report => { assert.equal(report.mcp_identity.version_ok, false); assert.deepEqual(report.failures, ['worker_version_mismatch']); });
+  serverVersion = null;
+  await verify(2, identityArgs, report => { assert.equal(report.mcp_identity.version, null); assert.deepEqual(report.failures, ['worker_version_unreported']); });
+  serverVersion = '0.3.4';
   await verify(2, [...args, '--exact-tools'], report => assert.deepEqual(report.failures, ['unexpected_tool_names']));
   const originalToolNames = toolNames;
   toolNames = [...expectedToolNames].reverse();

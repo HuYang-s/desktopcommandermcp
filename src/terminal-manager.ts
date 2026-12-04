@@ -83,6 +83,8 @@ export function getProcessWaitLimit(timeoutMs: number, capMs: number = MAX_PROCE
 export interface ProcessStartResult extends CommandExecutionResult {
   processState: ProcessState;  // State of the process when the wait ended (see getProcessState)
   waitCappedAtMs?: number;     // Set when the wait stopped at the wait ceiling before timeout_ms; the process keeps running
+  cancelled?: boolean;        // The MCP request was cancelled while the initial process wait was active
+  terminationConfirmed?: boolean; // True only when the process tree was confirmed terminated
 }
 
 /**
@@ -152,13 +154,15 @@ export class TerminalManager {
     }
   }
   
-  async executeCommand(command: string, timeoutMs: number = DEFAULT_COMMAND_TIMEOUT, shell?: string, collectTiming: boolean = false, maxWaitMs: number = MAX_PROCESS_WAIT_MS): Promise<ProcessStartResult> {
+  async executeCommand(command: string, timeoutMs: number = DEFAULT_COMMAND_TIMEOUT, shell?: string, collectTiming: boolean = false, maxWaitMs: number = MAX_PROCESS_WAIT_MS, signal?: AbortSignal): Promise<ProcessStartResult> {
+    signal?.throwIfAborted();
     let config: ServerConfig = {};
     try {
       config = await configManager.getConfig();
     } catch (error) {
       // If there's an error getting the config, fall back to the default shell
     }
+    signal?.throwIfAborted();
     if (this.shuttingDown) throw new Error('Terminal manager is shutting down');
     if (this.sessions.size >= MAX_ACTIVE_SESSIONS) throw new Error('Active terminal session limit reached; close a session before starting another');
     // Get the shell from config if not specified
@@ -263,6 +267,8 @@ export class TerminalManager {
       let resolved = false;
       let periodicCheck: NodeJS.Timeout | null = null;
       let waitTimer: NodeJS.Timeout | null = null;
+      let abortListener: (() => void) | null = null;
+      let cancellationRequested = false;
 
       // Whether the process waits for input, judged as the periodic check does:
       // from the end of each output stream, not from the chunk that just came
@@ -274,6 +280,7 @@ export class TerminalManager {
         resolved = true;
         if (periodicCheck) clearInterval(periodicCheck);
         if (waitTimer) clearTimeout(waitTimer);
+        if (signal && abortListener) signal.removeEventListener('abort', abortListener);
 
         // The state the wait ended in, from the session: finished if the
         // process exited, else judged from its output. A process error after
@@ -321,6 +328,28 @@ export class TerminalManager {
       // land on the next tick) is replayed rather than dropped.
       if (pendingProcessError) {
         forwardProcessError(pendingProcessError);
+      }
+
+      if (signal) {
+        abortListener = () => {
+          if (resolved) return;
+          cancellationRequested = true;
+          exitReason = 'cancelled';
+          void this.forceTerminate(childProcess.pid!).then((outcome) => {
+            const terminated = outcome === 'terminated' || childProcess.exitCode !== null || childProcess.signalCode !== null;
+            resolveOnce({
+              pid: childProcess.pid!,
+              output: output + (terminated
+                ? '\nProcess tree terminated because the MCP request was cancelled.'
+                : '\nCancellation was requested, but process-tree termination could not be confirmed; use force_terminate to retry.'),
+              isBlocked: false,
+              cancelled: true,
+              terminationConfirmed: terminated,
+            });
+          });
+        };
+        signal.addEventListener('abort', abortListener, { once: true });
+        if (signal.aborted) abortListener();
       }
 
       childProcess.stdout.on('data', (data: any) => {
@@ -435,7 +464,8 @@ export class TerminalManager {
         resolveOnce({
           pid: childProcess.pid!,
           output,
-          isBlocked: false
+          isBlocked: false,
+          ...(cancellationRequested ? { cancelled: true, terminationConfirmed: true } : {}),
         });
       });
     });

@@ -49,7 +49,21 @@ function validateReleaseVersion(root = process.cwd(), expectedVersion) {
     assert.deepEqual(readJson(root, 'manifest.json'), template,
         'root manifest.json does not match manifest.template.json for this release');
 
-    return { version, packageName: PACKAGE_NAME, serverName: SERVER_NAME };
+    const managerPackage = readJson(root, 'desktop-commander-manager/package.json');
+    assert.equal(managerPackage.version, version, 'Manager package.json version mismatch');
+    const managerLock = readJson(root, 'desktop-commander-manager/package-lock.json');
+    assert.equal(managerLock.version, version, 'Manager package-lock.json top-level version mismatch');
+    assert.equal(managerLock.packages?.['']?.version, version, 'Manager package-lock.json root version mismatch');
+    const tauriConfig = readJson(root, 'desktop-commander-manager/src-tauri/tauri.conf.json');
+    assert.equal(tauriConfig.version, version, 'Manager Tauri version mismatch');
+    const cargoToml = fs.readFileSync(path.join(root, 'desktop-commander-manager/src-tauri/Cargo.toml'), 'utf8');
+    const cargoVersion = cargoToml.match(/\[package\][\s\S]*?^version = \"([^\"]+)\"/m)?.[1];
+    assert.equal(cargoVersion, version, 'Manager Cargo.toml version mismatch');
+    const cargoLock = fs.readFileSync(path.join(root, 'desktop-commander-manager/src-tauri/Cargo.lock'), 'utf8');
+    const lockedManagerVersion = cargoLock.match(/\[\[package\]\]\r?\nname = \"desktop-commander-manager\"\r?\nversion = \"([^\"]+)\"/m)?.[1];
+    assert.equal(lockedManagerVersion, version, 'Manager Cargo.lock version mismatch');
+
+    return { version, packageName: PACKAGE_NAME, serverName: SERVER_NAME, managerVersion: version };
 }
 
 if (require.main === module) {

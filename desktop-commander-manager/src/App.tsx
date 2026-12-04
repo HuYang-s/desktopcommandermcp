@@ -473,7 +473,7 @@ function App() {
           <div><strong>{platformLabel(bootstrap.platform)}</strong><span>{bootstrap.architecture}</span></div>
           <span className="online-dot" />
         </div>
-        <div className="sidebar-footer">版本 {bootstrap.appVersion}</div>
+        <div className="sidebar-footer" title={`构建时间（Unix）：${bootstrap.buildTimestamp}`}>Manager v{bootstrap.appVersion} · Worker v{bootstrap.workerVersion}<small>Commit {bootstrap.gitCommit}</small></div>
       </aside>
 
       <main className="main-panel">
@@ -673,7 +673,16 @@ function MetricCard({ icon: Icon, label, value, note, tone = "neutral" }: { icon
 
 function InstanceRow({ instance, onDiagnose }: { instance: TunnelInstance; onDiagnose: () => void }) {
   const isTarget = instance.mcp.server === "desktop-commander";
-  return <div className="instance-row"><div className={isTarget ? "instance-symbol target" : "instance-symbol"}>{isTarget ? <Command size={17} /> : <Terminal size={17} />}</div><div className="instance-main"><strong>{instance.mcp.server || "未知 MCP 服务"}</strong><span>PID {instance.pid} <i /> 127.0.0.1:{instance.port}{instance.transport?.poll_age_seconds != null ? " · 最近轮询 " + instance.transport.poll_age_seconds + "秒前" : ""}</span></div><span className={instance.mcp.ok && instance.transport?.ok === true && isTarget ? "status-chip status-live" : "status-chip status-muted"}><span />{instance.mcp.ok && instance.transport?.ok === true && isTarget ? "健康" : isTarget ? (instance.transport?.ok === false ? "传输异常" : "待诊断") : "外部实例"}</span><button className="text-button" onClick={onDiagnose}>诊断 <ChevronRight size={14} /></button></div>;
+  const versionFailed = instance.mcp.version_ok === false;
+  const healthy = isTarget && instance.mcp.ok && instance.transport?.ok === true && !versionFailed;
+  const statusLabel = !isTarget ? "外部实例"
+    : versionFailed ? (instance.mcp.version ? "版本不一致" : "版本未上报")
+    : instance.mcp.failure === "tool_inventory_unverified" ? "工具清单未验证"
+    : instance.mcp.failure === "unexpected_tool_count" || instance.mcp.failure === "unexpected_tool_names" ? "工具清单不匹配"
+    : instance.mcp.failure === "mcp_not_initialized" ? "MCP 未初始化"
+    : instance.transport?.ok === false ? "传输异常"
+    : healthy ? "健康" : "待诊断";
+  return <div className="instance-row"><div className={isTarget ? "instance-symbol target" : "instance-symbol"}>{isTarget ? <Command size={17} /> : <Terminal size={17} />}</div><div className="instance-main"><strong>{instance.mcp.server || "未知 MCP 服务"}</strong><span>PID {instance.pid} <i /> 127.0.0.1:{instance.port}{instance.mcp.version ? " · Worker v" + instance.mcp.version : " · Worker 版本未上报"}{instance.transport?.poll_age_seconds != null ? " · 最近轮询 " + instance.transport.poll_age_seconds + "秒前" : ""}</span></div><span className={healthy ? "status-chip status-live" : "status-chip status-muted"}><span />{statusLabel}</span><button className="text-button" onClick={onDiagnose}>诊断 <ChevronRight size={14} /></button></div>;
 }
 
 function EmptyState({ title, detail, action, onAction }: { title: string; detail: string; action?: string; onAction?: () => void }) {

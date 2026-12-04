@@ -8,7 +8,7 @@ This fork publishes GitHub releases from **native local builds**. GitHub Actions
 - Verify the source commit and tree hash before building.
 - Build MCPB packages on macOS, Windows, and Linux separately. Native dependencies must be resolved on their target OS.
 - Build the Tauri Manager on macOS and Windows using the native toolchain. Linux remains a headless Worker deployment.
-- Keep the package version in `package.json`, `server.json`, and `src/version.ts` synchronized with `npm run validate:release-version`.
+- Keep one product release version across the Worker (`package.json`, `server.json`, `src/version.ts`) and native Manager (`desktop-commander-manager/package.json`, `package-lock.json`, Tauri config, Cargo.toml, and Cargo.lock). Run `node scripts/sync-version.js` after a version bump, then `npm run validate:release-version`. The Manager UI reports its own version, the Worker build version, Git commit, and build timestamp; tunnel diagnostics compare the actual MCP-reported Worker version with the checked-out release version.
 
 Use a fork-specific tag:
 
@@ -93,4 +93,4 @@ Do not use GitHub Actions artifacts as release payloads. Do not run the upstream
 - Replace only the application payload (`dist`, production `node_modules`, package metadata, and reviewed deployment scripts).
 - Preserve Manager profiles, settings, tunnel IDs, Keychain entries, Windows Credential Manager entries, Linux key files, service definitions, and user logs.
 - Restart the Manager or systemd Worker only after the replacement is staged.
-- Verify the running source/version, MCP tool discovery, remote tunnel health, and configuration hashes after restart.
+- Verify the running source/version, MCP tool discovery, remote tunnel health, actual cloud-side MCP tool calls, and configuration hashes after restart. A healthy local tunnel process or successful local STDIO test is not proof of a successful remote call.

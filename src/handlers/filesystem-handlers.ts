@@ -16,7 +16,7 @@ import type { ReadOptions } from '../utils/files/base.js';
 import { TextFileHandler } from '../utils/files/text.js';
 
 import { ServerResult } from '../types.js';
-import { withTimeout } from '../utils/withTimeout.js';
+import { runWithAbortableTimeout } from '../utils/withTimeout.js';
 import { createErrorResponse } from '../error-handlers.js';
 import { configManager } from '../config-manager.js';
 
@@ -72,18 +72,19 @@ function getErrorFromPath(path: string): string {
 /**
  * Handle read_file command
  */
-export async function handleReadFile(args: unknown): Promise<ServerResult> {
+export async function handleReadFile(args: unknown, parentSignal?: AbortSignal): Promise<ServerResult> {
     // Backstop for the whole handler operation. The real control is the
     // 3-minute cancellable read timeout inside readFileFromDisk; this sits just
     // above it (so that one fires first, with cleanup + a useful error) but
     // still below the MCP client's ~4-minute hard cap, so we never leave the
     // client hanging on an opaque timeout.
-    const HANDLER_TIMEOUT = MANAGED_TRANSPORT ? 20000 : 3.5 * 60 * 1000; // 3m30s
+    const HANDLER_TIMEOUT = 3.5 * 60 * 1000; // 3m30s, below the MCP client hard cap
     // Add input validation
     if (args === null || args === undefined) {
         return createErrorResponse('No arguments provided for read_file command');
     }
-    const readFileOperation = async () => {
+    const readFileOperation = async (signal: AbortSignal) => {
+        signal.throwIfAborted();
         const parsed = ReadFileArgsSchema.parse(args);
 
         // Get the configuration for file read limits
@@ -108,7 +109,8 @@ export async function handleReadFile(args: unknown): Promise<ServerResult> {
             range: parsed.range,
             // The preview widget draws an SVG as an image (ui/file-preview/src/image-preview.ts);
             // everyone else reads it as the text it is
-            svgAsImage: parsed.origin === 'ui'
+            svgAsImage: parsed.origin === 'ui',
+            signal
         };
 
         // Resolve to absolute path for local files (not URLs) so "Open in folder" works
@@ -228,28 +230,23 @@ export async function handleReadFile(args: unknown): Promise<ServerResult> {
     };
 
     // Execute with timeout at the handler level
-    const result = await withTimeout(
-        readFileOperation(),
+    return runWithAbortableTimeout(
+        readFileOperation,
         HANDLER_TIMEOUT,
         'Read file handler operation',
-        null
+        parentSignal
     );
-    if (result == null) {
-        // Handles the impossible case where withTimeout resolves to null instead of throwing
-        throw new Error('Failed to read the file');
-    }
-    return result;
 }
 
 /**
  * Handle read_multiple_files command
  */
-export async function handleReadMultipleFiles(args: unknown, stillLoadingError?: (filePath: string) => string | undefined): Promise<ServerResult> {
+export async function handleReadMultipleFiles(args: unknown, stillLoadingError?: (filePath: string) => string | undefined, signal?: AbortSignal): Promise<ServerResult> {
     const parsed = ReadMultipleFilesArgsSchema.parse(args);
     if (MANAGED_TRANSPORT && parsed.paths.length > 3) {
         return createErrorResponse('Managed transport reads at most 3 files per request. Split the batch or use read_file with offset and length.');
     }
-    const fileResults = await readMultipleFiles(parsed.paths, stillLoadingError);
+    const fileResults = await readMultipleFiles(parsed.paths, stillLoadingError, signal);
 
     // Create a text summary of all files
     const textSummary = fileResults.map(result => {
@@ -395,11 +392,11 @@ export async function handleCreateDirectory(args: unknown): Promise<ServerResult
 /**
  * Handle list_directory command
  */
-export async function handleListDirectory(args: unknown): Promise<ServerResult> {
+export async function handleListDirectory(args: unknown, signal?: AbortSignal): Promise<ServerResult> {
     try {
         const startTime = Date.now();
         const parsed = ListDirectoryArgsSchema.parse(args);
-        const entries = await listDirectory(parsed.path, parsed.depth);
+        const entries = await listDirectory(parsed.path, parsed.depth, signal);
         const duration = Date.now() - startTime;
 
         const resultText = entries.join('\n');
@@ -467,10 +464,10 @@ function formatValue(value: unknown, indent: string = ''): string {
 /**
  * Handle get_file_info command
  */
-export async function handleGetFileInfo(args: unknown): Promise<ServerResult> {
+export async function handleGetFileInfo(args: unknown, signal?: AbortSignal): Promise<ServerResult> {
     try {
         const parsed = GetFileInfoArgsSchema.parse(args);
-        const info = await getFileInfo(parsed.path);
+        const info = await getFileInfo(parsed.path, signal);
 
         // Generic formatting for any file type
         const formattedText = Object.entries(info)

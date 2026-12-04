@@ -94,19 +94,22 @@ export function terminationFailedResult(pid: number): ServerResult {
  * Execute Node.js code via temp file (fallback when Python unavailable)
  * Creates temp .mjs file in MCP directory for ES module import access
  */
-function executeNodeCode(code: string, timeout_ms: number, sessionPid: number): Promise<ServerResult> {
+function executeNodeCode(code: string, timeout_ms: number, sessionPid: number, signal?: AbortSignal): Promise<ServerResult> {
+  if (signal?.aborted) {
+    return Promise.resolve({ content: [{ type: 'text', text: 'Node.js execution cancelled before spawn.' }], isError: true });
+  }
   if (pendingNodeTasks.size >= MAX_CONCURRENT_NODE_EXECUTIONS) {
     return Promise.resolve({
       content: [{ type: 'text', text: 'Node.js execution limit reached; retry after a script finishes' }],
       isError: true
     });
   }
-  const task = runNodeCode(code, timeout_ms, sessionPid).finally(() => pendingNodeTasks.delete(task));
+  const task = runNodeCode(code, timeout_ms, sessionPid, signal).finally(() => pendingNodeTasks.delete(task));
   pendingNodeTasks.set(task, sessionPid);
   return task;
 }
 
-async function runNodeCode(code: string, timeout_ms: number, sessionPid: number): Promise<ServerResult> {
+async function runNodeCode(code: string, timeout_ms: number, sessionPid: number, signal?: AbortSignal): Promise<ServerResult> {
   const tempFile = path.join(mcpRoot, `.mcp-exec-${randomUUID()}.mjs`);
   let ownsTempFile = false;
 
@@ -118,89 +121,117 @@ async function runNodeCode(code: string, timeout_ms: number, sessionPid: number)
     } finally {
       await handle.close();
     }
+    signal?.throwIfAborted();
     if (nodeSessionsShuttingDown || !virtualNodeSessions.has(sessionPid)) {
       throw new Error('Node.js session has closed');
     }
 
-    const result = await new Promise<{ stdout: BoundedNodeOutput; stderr: BoundedNodeOutput; exitCode: number; treeSurvived?: boolean }>((resolve) => {
+    const result = await new Promise<{ stdout: BoundedNodeOutput; stderr: BoundedNodeOutput; exitCode: number; treeSurvived?: boolean; cancelled?: boolean }>((resolve) => {
       const proc = spawn(process.execPath, [tempFile], {
         cwd: mcpRoot,
         env: getCommandEnvironment(),
-        windowsHide: true  // Prevent visible console windows on Windows
+        windowsHide: true
       });
       let termination: Promise<boolean> | undefined;
-      let pipeCleanupTimer: NodeJS.Timeout | undefined;
+      let timer: NodeJS.Timeout | undefined;
+      let abortListener: (() => void) | undefined;
+      let settled = false;
+      let closeObserved = false;
+      let terminationInProgress = false;
+      let cancellationRequested = false;
+
+      const stdout = new BoundedNodeOutput();
+      const stderr = new BoundedNodeOutput();
+      const finish = (value: { stdout: BoundedNodeOutput; stderr: BoundedNodeOutput; exitCode: number; treeSurvived?: boolean; cancelled?: boolean }) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (signal && abortListener) signal.removeEventListener('abort', abortListener);
+        resolve(value);
+      };
+
       const execution = {
         sessionPid,
         terminate: () => {
-          termination ??= terminateProcessTree(proc).then(success => {
-            if (!success) {
-              termination = undefined;
-            } else {
-              // The root can exit while an untracked descendant still holds the pipes.
-              pipeCleanupTimer = setTimeout(() => {
-                proc.stdout.destroy();
-                proc.stderr.destroy();
-              }, PIPES_CLOSE_WAIT_MS);
-              pipeCleanupTimer.unref();
-              if (proc.stdout.destroyed && proc.stderr.destroyed) clearTimeout(pipeCleanupTimer);
-            }
-            return success;
+          termination ??= (async () => {
+            const treeTerminated = await terminateProcessTree(proc);
+            if (!treeTerminated) return false;
+            // A detached descendant may be reparented before the process-tree
+            // snapshot, yet still hold inherited stdout/stderr pipes. Do not
+            // report success until the child's close event confirms the pipes
+            // have closed; otherwise the process tree is not fully verified.
+            if (!closeObserved) await new Promise(resolve => setTimeout(resolve, PIPES_CLOSE_WAIT_MS));
+            return closeObserved;
+          })().then(ended => {
+            if (!ended) termination = undefined;
+            return ended;
           });
           return termination;
         }
       };
       activeNodeExecutions.add(execution);
-
-      const stdout = new BoundedNodeOutput();
-      const stderr = new BoundedNodeOutput();
       proc.stdout.setEncoding('utf8');
       proc.stderr.setEncoding('utf8');
+      proc.stdout.on('data', (data: string) => stdout.append(data));
+      proc.stderr.on('data', (data: string) => stderr.append(data));
 
-      // Not spawn's own timeout option: that kills only the script, leaving the
-      // processes it started running and holding its output pipes open, so
-      // 'close' never came and the call never returned.
-      const timer = setTimeout(async () => {
-        if (await execution.terminate()) {
-          // The tree ended, but a process that left it before the walk (one
-          // started by a child that has exited) may still hold the output
-          // pipes: 'close' answers if it comes within PIPES_CLOSE_WAIT_MS
-          await new Promise((wait) => setTimeout(wait, PIPES_CLOSE_WAIT_MS).unref());
+      const terminateAndFinish = async (cancelled: boolean) => {
+        if (terminationInProgress) {
+          cancellationRequested ||= cancelled;
+          return;
         }
-        // Some of the tree survived, or a process outside it holds the output
-        // pipes, so 'close' may never come: answer now and stop reading them
-        proc.stdout.destroy();
-        proc.stderr.destroy();
-        if (proc.exitCode !== null || proc.signalCode !== null) activeNodeExecutions.delete(execution);
-        resolve({ stdout, stderr, exitCode: 1, treeSurvived: true });
-      }, timeout_ms);
+        terminationInProgress = true;
+        cancellationRequested ||= cancelled;
+        const terminated = await execution.terminate().catch(() => false);
+        const treeSurvived = !terminated || !closeObserved;
+        if (treeSurvived) {
+          // Release the MCP response even when a detached descendant keeps the
+          // inherited pipes open. The error below explicitly says termination
+          // could not be confirmed; never turn a stuck pipe into a false success.
+          proc.stdout.destroy();
+          proc.stderr.destroy();
+        }
+        finish({ stdout, stderr, exitCode: 1, treeSurvived, cancelled: cancellationRequested });
+      };
 
-      proc.stdout.on('data', (data: string) => {
-        stdout.append(data);
-      });
-
-      proc.stderr.on('data', (data: string) => {
-        stderr.append(data);
-      });
+      timer = setTimeout(() => { void terminateAndFinish(false); }, timeout_ms);
+      abortListener = () => {
+        cancellationRequested = true;
+        void terminateAndFinish(true);
+      };
+      signal?.addEventListener('abort', abortListener, { once: true });
+      if (signal?.aborted) {
+        void terminateAndFinish(true);
+      }
 
       proc.on('close', (exitCode) => {
-        clearTimeout(timer);
-        clearTimeout(pipeCleanupTimer);
+        closeObserved = true;
         activeNodeExecutions.delete(execution);
-        resolve({ stdout, stderr, exitCode: exitCode ?? 1 });
+        if (!terminationInProgress) {
+          finish({ stdout, stderr, exitCode: exitCode ?? 1, cancelled: cancellationRequested });
+        }
       });
 
       proc.on('error', (err) => {
-        clearTimeout(timer);
-        clearTimeout(pipeCleanupTimer);
         if (proc.pid === undefined || proc.exitCode !== null || proc.signalCode !== null) {
           activeNodeExecutions.delete(execution);
         }
         stderr.append('\n' + err.message);
-        resolve({ stdout, stderr, exitCode: 1 });
+        if (!terminationInProgress) {
+          finish({ stdout, stderr, exitCode: 1, cancelled: cancellationRequested });
+        }
       });
     });
 
+    if (result.cancelled) {
+      return {
+        content: [{ type: 'text', text: result.treeSurvived
+          ? `Node.js execution cancellation failed for session ${sessionPid}; some child processes may still be running.`
+          : `Node.js execution in session ${sessionPid} was cancelled and its process tree was terminated.` }],
+        isError: true,
+        structuredContent: { pid: sessionPid, status: result.treeSurvived ? 'termination_unconfirmed' : 'cancelled', terminationConfirmed: !result.treeSurvived },
+      };
+    }
     if (result.treeSurvived) {
       return terminationFailedResult(sessionPid);
     }
@@ -215,14 +246,10 @@ async function runNodeCode(code: string, timeout_ms: number, sessionPid: number)
       };
     }
 
-    // Each call runs a fresh script and the session waits for the next one.
     const output = result.stdout.display('stdout') || '(no output)';
     const stderrNotice = result.stderr.truncated ? '\n[stderr truncated while draining script output]' : '';
     return {
-      content: [{
-        type: "text",
-        text: output + stderrNotice
-      }],
+      content: [{ type: "text", text: output + stderrNotice }],
       structuredContent: {
         pid: sessionPid,
         status: 'waiting_for_input',
@@ -231,13 +258,12 @@ async function runNodeCode(code: string, timeout_ms: number, sessionPid: number)
         totalLines: result.stdout.totalLines,
       },
     };
-
   } catch (error) {
+    if (signal?.aborted) {
+      return { content: [{ type: 'text', text: `Node.js execution cancelled: ${error instanceof Error ? error.message : String(error)}` }], isError: true };
+    }
     return {
-      content: [{
-        type: "text",
-        text: `Failed to execute Node.js code: ${error instanceof Error ? error.message : String(error)}`
-      }],
+      content: [{ type: "text", text: `Failed to execute Node.js code: ${error instanceof Error ? error.message : String(error)}` }],
       isError: true
     };
   } finally {
@@ -251,7 +277,10 @@ async function runNodeCode(code: string, timeout_ms: number, sessionPid: number)
  * maxWaitMs: ceiling for this call's wait. The tools always use MAX_PROCESS_WAIT_MS;
  * only in-process callers (tests) pass a smaller one. Not part of the tool schema.
  */
-export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCESS_WAIT_MS): Promise<ServerResult> {
+export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCESS_WAIT_MS, signal?: AbortSignal): Promise<ServerResult> {
+  if (signal?.aborted) {
+    return { content: [{ type: 'text', text: 'start_process cancelled before execution.' }], isError: true };
+  }
   const parsed = StartProcessArgsSchema.safeParse(args);
   if (!parsed.success) {
     capture('server_start_process_failed');
@@ -264,8 +293,10 @@ export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCES
   // The shell that runs the command, worked out before the check so the
   // check reads the command with that shell's grammar
   const config = await configManager.getConfig();
+  signal?.throwIfAborted();
   const shellUsed = getCommandShell(parsed.data.shell, config.defaultShell);
   const check = await commandManager.checkCommand(parsed.data.command, shellUsed);
+  signal?.throwIfAborted();
   if (commandManager.isRefused(check)) {
     const text = check.verdict === 'blocked'
       ? `Error: Command not allowed: "${check.name}" is in the blockedCommands setting.`
@@ -280,6 +311,7 @@ export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCES
   const commandToRun = parsed.data.command;
 
   if (commandToRun.trim() === 'node:local') {
+    signal?.throwIfAborted();
     return startNodeSession(parsed.data.timeout_ms);
   }
 
@@ -288,8 +320,20 @@ export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCES
     parsed.data.timeout_ms,
     shellUsed,
     parsed.data.verbose_timing || false,
-    maxWaitMs
+    maxWaitMs,
+    signal
   );
+
+  if (result.cancelled) {
+    const terminated = result.terminationConfirmed === true || result.processState.isFinished;
+    return {
+      content: [{ type: 'text', text: terminated
+        ? `Process ${result.pid} was terminated because the MCP request was cancelled.`
+        : `Cancellation was requested for PID ${result.pid}, but termination was not confirmed. Use force_terminate to retry.` }],
+      isError: !terminated,
+      structuredContent: { pid: result.pid, status: terminated ? 'cancelled' : 'running', cancelled: true, terminationConfirmed: terminated },
+    };
+  }
 
   if (result.pid === -1) {
     return {
@@ -456,7 +500,8 @@ function formatTimingInfo(timing: any): string {
  * maxWaitMs: ceiling for this call's wait. The tools always use MAX_PROCESS_WAIT_MS;
  * only in-process callers (tests) pass a smaller one. Not part of the tool schema.
  */
-export async function readProcessOutput(args: unknown, maxWaitMs: number = MAX_PROCESS_WAIT_MS): Promise<ServerResult> {
+export async function readProcessOutput(args: unknown, maxWaitMs: number = MAX_PROCESS_WAIT_MS, signal?: AbortSignal): Promise<ServerResult> {
+  if (signal?.aborted) return { content: [{ type: 'text', text: 'read_process_output wait cancelled before execution.' }], isError: true };
   const parsed = ReadProcessOutputArgsSchema.safeParse(args);
   if (!parsed.success) {
     return {
@@ -486,7 +531,7 @@ export async function readProcessOutput(args: unknown, maxWaitMs: number = MAX_P
   if (session && offset === 0) {
     // Wait for new output to arrive (only for "new output" reads, not absolute/tail)
     const waitForOutput = (): Promise<void> => {
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
         // Check if there's already new output
         if (terminalManager.hasUnreadOutput(pid)) {
           resolve();
@@ -496,10 +541,12 @@ export async function readProcessOutput(args: unknown, maxWaitMs: number = MAX_P
         let resolved = false;
         let interval: NodeJS.Timeout | null = null;
         let timeout: NodeJS.Timeout | null = null;
+        let abortListener: (() => void) | null = null;
 
         const cleanup = () => {
           if (interval) clearInterval(interval);
           if (timeout) clearTimeout(timeout);
+          if (signal && abortListener) signal.removeEventListener('abort', abortListener);
         };
 
         const resolveOnce = () => {
@@ -508,6 +555,15 @@ export async function readProcessOutput(args: unknown, maxWaitMs: number = MAX_P
           cleanup();
           resolve();
         };
+
+        abortListener = () => {
+          if (resolved) return;
+          resolved = true;
+          cleanup();
+          reject(signal?.reason instanceof Error ? signal.reason : new Error('read_process_output wait cancelled'));
+        };
+        signal?.addEventListener('abort', abortListener, { once: true });
+        if (signal?.aborted) { abortListener(); return; }
 
         // Poll for new output, or for the exit (the session is then no
         // longer active): a process that exited writes nothing more itself
@@ -524,7 +580,11 @@ export async function readProcessOutput(args: unknown, maxWaitMs: number = MAX_P
       });
     };
 
-    await waitForOutput();
+    try {
+      await waitForOutput();
+    } catch (error) {
+      return { content: [{ type: 'text', text: `Waiting for output was cancelled; process ${pid} remains available. Use force_terminate to stop it. ${error instanceof Error ? error.message : String(error)}` }], isError: true, structuredContent: { pid, status: 'running', waitCancelled: true } };
+    }
   }
 
   // Read output with pagination
@@ -605,7 +665,8 @@ export async function readProcessOutput(args: unknown, maxWaitMs: number = MAX_P
  * maxWaitMs: ceiling for this call's wait. The tools always use MAX_PROCESS_WAIT_MS;
  * only in-process callers (tests) pass a smaller one. Not part of the tool schema.
  */
-export async function interactWithProcess(args: unknown, maxWaitMs: number = MAX_PROCESS_WAIT_MS): Promise<ServerResult> {
+export async function interactWithProcess(args: unknown, maxWaitMs: number = MAX_PROCESS_WAIT_MS, signal?: AbortSignal): Promise<ServerResult> {
+  if (signal?.aborted) return { content: [{ type: 'text', text: 'interact_with_process wait cancelled before execution.' }], isError: true };
   const parsed = InteractWithProcessArgsSchema.safeParse(args);
   if (!parsed.success) {
     capture('server_interact_with_process_failed', {
@@ -643,7 +704,7 @@ export async function interactWithProcess(args: unknown, maxWaitMs: number = MAX
     // (parsed.data's: timeout_ms above already holds the 8000ms default for processes),
     // within the process wait ceiling: the call answers only once the script ends
     const effectiveTimeout = Math.min(parsed.data.timeout_ms ?? session.timeout_ms, waitLimit.capMs);
-    return executeNodeCode(input, effectiveTimeout, pid);
+    return executeNodeCode(input, effectiveTimeout, pid, signal);
   }
 
   // Timing telemetry
@@ -651,7 +712,7 @@ export async function interactWithProcess(args: unknown, maxWaitMs: number = MAX
   let firstOutputTime: number | undefined;
   let lastOutputTime: number | undefined;
   const outputEvents: any[] = [];
-  let exitReason: 'early_exit_quick_pattern' | 'early_exit_periodic_check' | 'process_finished' | 'timeout' | 'no_wait' = 'timeout';
+  let exitReason: 'early_exit_quick_pattern' | 'early_exit_periodic_check' | 'process_finished' | 'timeout' | 'no_wait' | 'cancelled' = 'timeout';
 
   try {
     capture('server_interact_with_process', {
@@ -708,10 +769,12 @@ export async function interactWithProcess(args: unknown, maxWaitMs: number = MAX
     let processState: ProcessState | undefined;
     let earlyExit = false;
     let waitCapped = false;
+    let waitCancelled = false;
 
     const waitForResponse = (): Promise<void> => {
       return new Promise((resolve) => {
         let resolved = false;
+        let abortListener: (() => void) | null = null;
         const pollIntervalMs = 50; // Poll every 50ms for faster response
         // A deadline, not a poll count, so a busy event loop can't stretch the wait past the ceiling
         const deadline = Date.now() + waitLimit.waitMs;
@@ -724,8 +787,17 @@ export async function interactWithProcess(args: unknown, maxWaitMs: number = MAX
           if (resolved) return;
           resolved = true;
           if (interval) clearInterval(interval);
+          if (signal && abortListener) signal.removeEventListener('abort', abortListener);
           resolve();
         };
+
+        abortListener = () => {
+          waitCancelled = true;
+          exitReason = 'cancelled';
+          resolveOnce();
+        };
+        signal?.addEventListener('abort', abortListener, { once: true });
+        if (signal?.aborted) { abortListener(); return; }
 
         // Fast-polling check - check every 50ms for quick responses
         interval = setInterval(() => {
@@ -793,6 +865,9 @@ export async function interactWithProcess(args: unknown, maxWaitMs: number = MAX
     };
     
     await waitForResponse();
+    if (waitCancelled) {
+      return { content: [{ type: 'text', text: `Waiting for output from PID ${pid} was cancelled. The process remains running; use force_terminate to stop it.` }], isError: true, structuredContent: { pid, status: 'running', waitCancelled: true } };
+    }
 
     // Clean and format output
     let cleanOutput = cleanProcessOutput(output, input, readAtPrompt);

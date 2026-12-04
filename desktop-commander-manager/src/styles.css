@@ -46,7 +46,8 @@ button:disabled { cursor: not-allowed; opacity: .52; }
 .sidebar-connection strong { display: block; color: #e9edf5; font-size: 11px; font-weight: 600; }
 .sidebar-connection span:not(.online-dot) { display: block; margin-top: 2px; color: #7f8ba1; font-size: 10px; }
 .online-dot { width: 7px; height: 7px; flex: 0 0 7px; display: inline-block; border-radius: 50%; background: #28bd8b; box-shadow: 0 0 0 3px #28bd8b20; }
-.sidebar-footer { padding: 15px 10px 0; color: #6e7a90; font-size: 10px; }
+.sidebar-footer { padding: 15px 10px 0; color: #6e7a90; font-size: 10px; line-height: 1.45; }
+.sidebar-footer small { display: block; margin-top: 3px; color: #8792a5; font-size: 9px; }
 
 .main-panel { min-width: 0; flex: 1; }
 .topbar { height: 100px; display: flex; align-items: center; justify-content: space-between; padding: 0 48px; border-bottom: 1px solid #e9edf1; background: #f8f9fb; }

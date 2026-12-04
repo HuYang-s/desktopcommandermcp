@@ -4,7 +4,8 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { expectedToolNames } from '../deploy/desktop-commander-tool-inventory.mjs';
-import { selectTunnelCandidate } from '../deploy/tunnel-health-selection.mjs';
+import { selectTunnelCandidate, macTunnelPids } from '../deploy/tunnel-health-selection.mjs';
+assert.deepEqual(macTunnelPids(' 37246 /opt/tunnel-client\n 45578 /Users/test/Long Directory/tunnel-client\n 99 /bin/not-tunnel-client\n 100 /bin/tunnel-client-helper\n 45578 /another/tunnel-client\n 0 tunnel-client'), [37246, 45578]);
 
 const script = fileURLToPath(new URL('../deploy/check-tunnel-health.mjs', import.meta.url));
 const client = process.argv[2];

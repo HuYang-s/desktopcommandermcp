@@ -9,6 +9,15 @@ export default async function runTests() {
   const child = spawnSync(process.execPath, ['--import', preload, '-e', `console.log(JSON.stringify({ inherited: Object.keys(process.env).filter(name => /^(CONTROL_PLANE_|OPENAI_(API_KEY|ADMIN_KEY|ACCESS_TOKEN)$)/i.test(name)), marker: process.env.DC_TUNNEL_TEST }))`], { env, encoding: 'utf8', windowsHide: true });
   assert.equal(child.status, 0, child.stderr);
   assert.deepEqual(JSON.parse(child.stdout), { inherited: [], marker: 'preserved' });
-  console.log('✓ tunnel credentials removed before worker startup; unrelated environment preserved');
+  const config = new URL('../dist/config.js', import.meta.url).href;
+  const check = `import { MAX_PROCESS_WAIT_MS } from ${JSON.stringify(config)}; console.log(MAX_PROCESS_WAIT_MS)`;
+  delete env.DC_MANAGED_TRANSPORT;
+  const local = spawnSync(process.execPath, ['--input-type=module', '-e', check], { env, encoding: 'utf8', windowsHide: true });
+  const managed = spawnSync(process.execPath, ['--import', preload, '--input-type=module', '-e', check], { env, encoding: 'utf8', windowsHide: true });
+  assert.equal(local.status, 0, local.stderr);
+  assert.equal(managed.status, 0, managed.stderr);
+  assert.equal(local.stdout.trim(), '50000');
+  assert.equal(managed.stdout.trim(), '15000');
+  console.log('✓ tunnel credentials removed; managed process wait capped at 15s, local default remains 50s');
 }
 runIfMain(import.meta.url, runTests);

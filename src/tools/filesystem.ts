@@ -1,4 +1,5 @@
 import fs from "fs/promises";
+import { MANAGED_TRANSPORT } from '../config.js';
 import path from "path";
 import os from 'os';
 import fetch from 'cross-fetch';
@@ -17,7 +18,7 @@ import { movePath } from '../utils/rename.js';
 // CONSTANTS SECTION - Consolidate all timeouts and thresholds
 const FILE_OPERATION_TIMEOUTS = {
     PATH_VALIDATION: 10000,    // 10 seconds
-    URL_FETCH: 30000,          // 30 seconds
+    URL_FETCH: MANAGED_TRANSPORT ? 15000 : 30000,          // 30 seconds
     FILE_READ: 30000,          // 30 seconds
 } as const;
 
@@ -27,7 +28,7 @@ const FILE_OPERATION_TIMEOUTS = {
 // BEFORE the client gives up with an opaque "No result received after 4
 // minutes". Paired with runWithAbortableTimeout so the read is actually
 // cancelled (fd/thread released), not just abandoned.
-export const READ_OPERATION_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes
+export const READ_OPERATION_TIMEOUT_MS = MANAGED_TRANSPORT ? 15000 : 3 * 60 * 1000; // 3 minutes
 
 const FILE_SIZE_LIMITS = {
     LINE_COUNT_LIMIT: 10 * 1024 * 1024,      // 10MB for line counting
@@ -448,8 +449,7 @@ export async function readFileFromUrl(url: string, svgAsImage = false): Promise<
             signal: controller.signal
         });
 
-        // Clear the timeout since fetch completed
-        clearTimeout(timeoutId);
+        // Keep the deadline active until the response body is consumed.
 
         if (!response.ok) {
             throw new Error(`HTTP error! Status: ${response.status}`);
@@ -491,15 +491,12 @@ export async function readFileFromUrl(url: string, svgAsImage = false): Promise<
             return { content, mimeType: contentType, metadata: { isImage } };
         }
     } catch (error) {
-        // Clear the timeout to prevent memory leaks
-        clearTimeout(timeoutId);
-
-        // Return error information instead of throwing
-        const errorMessage = error instanceof DOMException && error.name === 'AbortError'
+        const errorMessage = controller.signal.aborted
             ? `URL fetch timed out after ${FILE_OPERATION_TIMEOUTS.URL_FETCH}ms: ${url}`
             : `Failed to fetch URL: ${error instanceof Error ? error.message : String(error)}`;
-
         throw new Error(errorMessage);
+    } finally {
+        clearTimeout(timeoutId);
     }
 }
 

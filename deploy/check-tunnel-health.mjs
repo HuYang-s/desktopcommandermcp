@@ -4,7 +4,8 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { expectedToolNames, matchesToolInventory } from './desktop-commander-tool-inventory.mjs';
-import { selectTunnelCandidate } from './tunnel-health-selection.mjs';
+import { selectTunnelCandidate, macTunnelPids } from './tunnel-health-selection.mjs';
+import { checkTransport } from './tunnel-transport-health.mjs';
 
 const options = {
   client: { type: 'string' },
@@ -37,11 +38,10 @@ function macListeners(pid) {
 }
 
 function discoverMac() {
-  const result = spawnSync('/usr/bin/pgrep', ['-x', 'tunnel-client'], { encoding: 'utf8', timeout: 5000, env: probeEnv });
+  const result = spawnSync('/bin/ps', ['-axo', 'pid=,comm='], { encoding: 'utf8', timeout: 5000, maxBuffer: 4 * 1024 * 1024, env: probeEnv });
   if (result.error) throw result.error;
-  if (result.status === 1) return [];
   if (result.status !== 0) throw new Error('Unable to enumerate tunnel-client processes.');
-  return result.stdout.trim().split(/\s+/).flatMap(value => macListeners(positiveInteger(value, 'PID')));
+  return macTunnelPids(result.stdout).flatMap(pid => macListeners(pid));
 }
 
 function discoverWindows(pid) {
@@ -85,7 +85,10 @@ function discoverCandidates() {
 }
 
 async function inspectCandidates(candidates, expectedServer, verifyDesktopTools = false) {
-  return Promise.all(candidates.map(async item => ({ ...item, mcp: await checkMcp(item.port, expectedServer, undefined, false, verifyDesktopTools) })));
+  return Promise.all(candidates.map(async item => {
+    const [mcp, transport] = await Promise.all([checkMcp(item.port, expectedServer, undefined, false, verifyDesktopTools), checkTransport(item.port)]);
+    return { ...item, mcp, transport };
+  }));
 }
 
 async function discover(expectedServer) {

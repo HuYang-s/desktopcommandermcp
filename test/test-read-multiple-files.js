@@ -38,21 +38,28 @@ async function testImagesAndPdfCarryTheirPath(dir) {
   await fs.copyFile(SAMPLE_PDF, pdf);
   await fs.writeFile(note, 'a note');
 
-  const files = [red, path.join(dir, 'missing.png'), pdf, blue, note];
-  const { content } = await handleReadMultipleFiles({ paths: files });
+  // Managed transport intentionally caps one batch at three files. Keep the
+  // image/PDF association check within that contract, then verify missing and
+  // text files in a second small batch.
+  const imageAndPdfFiles = [red, pdf, blue];
+  const { content } = await handleReadMultipleFiles({ paths: imageAndPdfFiles });
 
   const images = content.flatMap((block, index) => (block.type === 'image' ? [index] : []));
   check(images.length === 2, `expected the two images, got ${images.length} image blocks`);
   for (const [index, file] of [[images[0], red], [images[1], blue]]) {
-    check(namesOnly(blockBefore(content, index), file, files),
+    check(namesOnly(blockBefore(content, index), file, imageAndPdfFiles),
       `the image of ${path.basename(file)} came without its path (the block before it: ${JSON.stringify(blockBefore(content, index).slice(0, 80))}), `
       + 'so with several images the AI cannot tell which is which');
   }
   const page = content.findIndex((block) => block.type === 'text' && block.text.includes('Hello World'));
   check(page > 0, 'expected the PDF\'s page text');
-  check(namesOnly(blockBefore(content, page), pdf, files),
+  check(namesOnly(blockBefore(content, page), pdf, imageAndPdfFiles),
     `the PDF's page came without its path (the block before it: ${JSON.stringify(blockBefore(content, page).slice(0, 80))})`);
-  check(content.some((block) => block.type === 'text' && block.text.includes(`--- ${note} contents: ---`)),
+
+  const { content: extras } = await handleReadMultipleFiles({ paths: [path.join(dir, 'missing.png'), note] });
+  check(extras.some((block) => block.type === 'text' && block.text.includes(`${path.join(dir, 'missing.png')}: Error`)),
+    'the missing file should still be reported');
+  check(extras.some((block) => block.type === 'text' && block.text.includes(`--- ${note} contents: ---`)),
     'the text file should still come with its path');
 }
 
@@ -61,7 +68,7 @@ const CASES = [
 ];
 
 async function runTests() {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dc-read-multiple-'));
+  const dir = await fs.mkdtemp(path.join(os.homedir(), 'dc-read-multiple-'));
   const failures = [];
   try {
     for (const [name, run] of CASES) {

@@ -73,6 +73,25 @@ async function run() {
     ok('synchronous operation throw is a rejected promise');
   }
 
+  // 3) MCP request cancellation propagates through the timeout wrapper to the
+  //    operation's child signal and rejects promptly without waiting for the deadline.
+  {
+    const parent = new AbortController();
+    let childSignal;
+    const pending = runWithAbortableTimeout((signal) => {
+      childSignal = signal;
+      return new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    }, 60_000, 'client-cancelled read', parent.signal);
+    await new Promise(resolve => setImmediate(resolve));
+    const reason = new Error('MCP request cancelled');
+    parent.abort(reason);
+    await assert.rejects(pending, error => error === reason);
+    assert.strictEqual(childSignal.aborted, true);
+    ok('MCP request cancellation aborts the underlying read signal');
+  }
+
   // 3) The read timeout is 3 minutes — safely below the client's ~4-min cap.
   {
     assert.strictEqual(READ_OPERATION_TIMEOUT_MS, 3 * 60 * 1000, 'read timeout must be 3 minutes');
@@ -106,5 +125,5 @@ async function run() {
 }
 
 run()
-  .then(() => { console.log(`\nPASS (${passed}/6)`); exitProcess(0); })
+  .then(() => { console.log(`\nPASS (${passed}/7)`); exitProcess(0); })
   .catch((e) => { console.error(`\nFAIL: ${e.message}`); exitProcess(1); });

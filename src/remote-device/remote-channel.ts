@@ -775,11 +775,16 @@ export class RemoteChannel {
         }
     }
 
-    /** MQTT delivery hook; this branch records receipts without executing calls. */
-    private async onMqttDoorbell(payload: MqttDoorbell): Promise<void> {
+    /**
+     * MQTT is an observation/shadow channel only. Do not forward this payload
+     * to onDoorbell or dispatchToolCall; Supabase Broadcast is the separate
+     * Remote Device execution path. MQTT is never a Secure Tunnel failover.
+     */
+    private async onMqttDoorbell(_payload: MqttDoorbell): Promise<void> {
         if (this.shuttingDown || this.sessionLost || this.handlingSignedOut) {
             return;
         }
+        // Intentionally no execution dispatch here.
     }
 
     private async onBroadcastDoorbell(payload: any): Promise<void> {

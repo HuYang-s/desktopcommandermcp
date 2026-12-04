@@ -1,12 +1,13 @@
 [package]
 name = "desktop-commander-manager"
-version = "0.1.0"
+version = "0.3.4"
 description = "Cross-platform Desktop Commander MCP manager"
 authors = ["Desktop Commander Manager"]
 edition = "2021"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+serde_json = "1"
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }

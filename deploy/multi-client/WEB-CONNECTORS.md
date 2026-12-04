@@ -2,6 +2,8 @@
 
 This service is separate from the existing OpenAI tunnel and local stdio worker. It uses the existing MCP SDK for Streamable HTTP and OAuth server handlers, with a single-user authorization provider, restricted workspace tools, and a loopback-only public HTTP listener. An optional separate private Tailscale listener receives signed device telemetry. Do not expose the unrestricted local Desktop Commander worker.
 
+This OAuth Gateway is a restricted, independently authorized route for web connectors; it is not a fallback for the OpenAI Secure MCP Tunnel and does not expose the full Worker. See [remote-architecture.md](../../docs/remote-architecture.md) for route priority, MQTT's observation-only role, and end-to-end acceptance requirements.
+
 ## Deployment checklist
 
 1. Choose a dedicated **non-sensitive** workspace with no untrusted concurrent writers (start with a demo directory containing only a text fixture). Keep the private state directory outside both the workspace and repository, owned by the running account. On macOS set permission 0700; on Windows restrict ACLs to the owner and SYSTEM.

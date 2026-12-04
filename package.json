@@ -171,5 +171,8 @@
   },
   "bundleDependencies": [
     "exceljs"
-  ]
+  ],
+  "allowScripts": {
+    "@vscode/ripgrep@1.17.0": true
+  }
 }

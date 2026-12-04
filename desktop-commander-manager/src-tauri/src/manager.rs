@@ -224,6 +224,9 @@ pub struct Bootstrap {
     platform: String,
     architecture: String,
     app_version: String,
+    worker_version: String,
+    git_commit: String,
+    build_timestamp: String,
     config_dir: String,
     logs_dir: String,
     profiles: Vec<Profile>,
@@ -235,6 +238,10 @@ pub struct Bootstrap {
 #[serde(rename_all = "snake_case")]
 pub struct McpIdentity {
     pub server: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub version_ok: Option<bool>,
     pub initialized: bool,
     pub identity_ok: bool,
     pub tool_count: Option<usize>,
@@ -806,6 +813,9 @@ pub fn get_bootstrap(app: AppHandle) -> Result<Bootstrap, String> {
         platform: std::env::consts::OS.to_string(),
         architecture: std::env::consts::ARCH.to_string(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        worker_version: env!("DC_WORKER_VERSION").to_string(),
+        git_commit: option_env!("DC_GIT_COMMIT").unwrap_or("unknown").to_string(),
+        build_timestamp: option_env!("DC_BUILD_TIMESTAMP").unwrap_or("unknown").to_string(),
         config_dir: config.to_string_lossy().to_string(),
         logs_dir: logs.to_string_lossy().to_string(),
         profiles,
@@ -1525,9 +1535,15 @@ mod tests {
         let two = OpenOptions::new().read(true).write(true).open(&path).unwrap();
         one.try_lock().unwrap();
         assert!(two.try_lock().is_err());
+        // macOS may retain the advisory lock while another descriptor for the
+        // same file is still open in this process. Reacquire through a fresh
+        // descriptor only after both old handles have been closed, matching
+        // the Manager's real next-process startup path.
         drop(one);
-        two.try_lock().unwrap();
         drop(two);
+        let three = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        three.try_lock().unwrap();
+        drop(three);
         fs::remove_file(path).unwrap();
     }
     #[cfg(unix)]

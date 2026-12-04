@@ -18,6 +18,7 @@ The local worker runs with the permissions of the operating-system account that 
 
 - Fork source and validation: [GitHub repository](https://github.com/HuYang-s/desktopcommandermcp) · [Dual-platform release validation](https://github.com/HuYang-s/desktopcommandermcp/actions/workflows/release-validation.yml).
 - In the fork checkout, read the multi-client deployment and web connector guides under deploy/multi-client. They describe supported local and remote modes, consent boundaries, and provider-account prerequisites.
+- Transport ownership and failover policy: [remote-architecture.md](https://github.com/HuYang-s/desktopcommandermcp/blob/main/docs/remote-architecture.md). ChatGPT Secure MCP Tunnel, local STDIO, OAuth Web Gateway, Supabase Remote Device, MQTT, and Tailscale have distinct roles and are not interchangeable.
 - Use a successful, commit-specific validation run to prepare macOS/Windows MCPB assets and checksums. Fork builds are distinct from the official npm and MCP Registry distribution; see the fork release section of PUBLISH.md in the checkout.
 
 ## Install this fork

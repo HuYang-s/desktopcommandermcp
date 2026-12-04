@@ -5,7 +5,7 @@ ceiling and retain ordinary subprocesses for later polling. Text terminal
 pages are bounded to 128 Ki UTF-16 code units; unusually long logical lines
 are split into retained fragments. The 1 MiB JSON response budget rejects
 oversized read responses with a narrowing hint and preserves mutation status.
-The read gate admits four requests, returns a deadline response after 20 seconds,
+The read gate admits four requests, returns a deadline response after 180 seconds,
 and does not release an admission slot until the handler promise settles.
 Cancellable I/O uses shorter deadlines; native parsers that ignore cancellation
 may finish later. Batch reads admit up to three paths. URL deadlines include

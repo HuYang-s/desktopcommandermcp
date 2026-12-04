@@ -1,6 +1,6 @@
 [package]
 name = "desktop-commander-manager"
-version = "0.3.4"
+version = "0.3.5"
 description = "Cross-platform Desktop Commander MCP manager"
 authors = ["Desktop Commander Manager"]
 edition = "2021"

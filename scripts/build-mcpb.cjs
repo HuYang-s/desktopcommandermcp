@@ -86,7 +86,10 @@ const filesToCopy = [
     'README.md',
     'LICENSE',
     'PRIVACY.md',
-    'icon.png'
+    'icon.png',
+    // The Worker pins audited spreadsheet runtime tarballs here. They must be
+    // present before npm ci resolves the file: dependencies in package.json.
+    'vendor'
 ];
 
 filesToCopy.forEach(file => {

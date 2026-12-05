@@ -27,8 +27,8 @@ Run on each target machine from the pinned source checkout:
 ```bash
 npm ci
 npm run validate:release-version
-npm run verify:npm-package
 npm run build
+npm run verify:npm-package
 npm run test:ci
 npm audit --omit=dev --audit-level=low
 npm run build:mcpb

@@ -352,8 +352,8 @@ export class TerminalManager {
         if (signal.aborted) abortListener();
       }
 
-      childProcess.stdout.on('data', (data: any) => {
-        const text = data.toString();
+      // Each pipe can split a UTF-8 character between reads.
+      childProcess.stdout.setEncoding('utf8').on('data', (text: string) => {
         const now = Date.now();
 
         if (!firstOutputTime) firstOutputTime = now;
@@ -396,8 +396,7 @@ export class TerminalManager {
         }
       });
 
-      childProcess.stderr.on('data', (data: any) => {
-        const text = data.toString();
+      childProcess.stderr.setEncoding('utf8').on('data', (text: string) => {
         const now = Date.now();
 
         if (!firstOutputTime) firstOutputTime = now;
@@ -692,18 +691,16 @@ export class TerminalManager {
     };
     const tailPage = (start: number, end: number): { lines: string[]; start: number } => {
       if (!MANAGED_TRANSPORT) return { lines: lines.slice(start, end), start };
-      const result: string[] = [];
+      let first = end;
       let chars = 0;
-      // A negative offset asks for the newest output. If the requested lines
-      // exceed the managed response-size cap, retain the end of that range
-      // rather than returning its oldest lines and silently dropping the tail.
-      for (let i = end - 1; i >= start; i--) {
-        const cost = lines[i].length + 1;
-        if (result.length && chars + cost > MANAGED_TEXT_PAGE_CHARS) break;
-        result.unshift(lines[i]);
+      // Find the suffix that fits, then copy it in order once.
+      while (first > start) {
+        const cost = lines[first - 1].length + 1;
+        if (first < end && chars + cost > MANAGED_TEXT_PAGE_CHARS) break;
+        first--;
         chars += cost;
       }
-      return { lines: result, start: end - result.length };
+      return { lines: lines.slice(first, end), start: first };
     };
 
     if (offset < 0) {

@@ -37,8 +37,8 @@ export const StartProcessArgsSchema = z.object({
 export const ReadProcessOutputArgsSchema = z.object({
   pid: z.number(),
   timeout_ms: z.number().optional(),
-  offset: z.number().optional(),   // Line offset: 0=from last read, positive=absolute, negative=tail
-  length: z.number().optional(),   // Max lines to return (default from config.fileReadLineLimit)
+  offset: z.number().int().optional(),   // 0=from last read, positive=absolute, negative=tail
+  length: z.number().int().nonnegative().optional(),   // Max lines; zero requests an empty page
   verbose_timing: z.boolean().optional(),
 });
 

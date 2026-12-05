@@ -512,7 +512,9 @@ export async function readProcessOutput(args: unknown, maxWaitMs: number = MAX_P
 
   // Get default line limit from config
   const config = await configManager.getConfig();
-  const defaultLength = config.fileReadLineLimit ?? 1000;
+  // Existing configs may contain a fractional limit accepted by set_config_value.
+  const savedLimit = config.fileReadLineLimit ?? 1000;
+  const defaultLength = Number.isFinite(savedLimit) ? Math.max(0, Math.trunc(savedLimit)) : 1000;
 
   const { 
     pid, 
@@ -528,7 +530,7 @@ export async function readProcessOutput(args: unknown, maxWaitMs: number = MAX_P
 
   // For active sessions with no new output yet, optionally wait for output
   const session = terminalManager.getSession(pid);
-  if (session && offset === 0) {
+  if (session && offset === 0 && length > 0) {
     // Wait for new output to arrive (only for "new output" reads, not absolute/tail)
     const waitForOutput = (): Promise<void> => {
       return new Promise((resolve, reject) => {

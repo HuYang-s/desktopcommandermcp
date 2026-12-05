@@ -1,0 +1,36 @@
+{
+  "name": "exceljs",
+  "version": "4.4.0-desktopcommander.1",
+  "description": "ExcelJS 4.4.0 runtime, locally vendored with audited archive dependencies.",
+  "license": "MIT",
+  "author": {
+    "name": "Guyon Roche",
+    "email": "guyon@live.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/exceljs/exceljs.git"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "main": "./excel.js",
+  "types": "./index.d.ts",
+  "files": [
+    "lib",
+    "excel.js",
+    "LICENSE",
+    "index.d.ts"
+  ],
+  "dependencies": {
+    "archiver": "8.0.0-desktopcommander.1",
+    "dayjs": "^1.8.34",
+    "fast-csv": "^4.3.1",
+    "jszip": "^3.10.1",
+    "readable-stream": "^3.6.0",
+    "saxes": "^5.0.1",
+    "tmp": "^0.2.0",
+    "unzipper": "^0.12.5",
+    "uuid": "^11.1.1"
+  }
+}

@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-commander-manager"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "chrono",
  "dirs",

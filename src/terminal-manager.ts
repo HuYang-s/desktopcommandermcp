@@ -690,13 +690,31 @@ export class TerminalManager {
       }
       return result;
     };
+    const tailPage = (start: number, end: number): { lines: string[]; start: number } => {
+      if (!MANAGED_TRANSPORT) return { lines: lines.slice(start, end), start };
+      const result: string[] = [];
+      let chars = 0;
+      // A negative offset asks for the newest output. If the requested lines
+      // exceed the managed response-size cap, retain the end of that range
+      // rather than returning its oldest lines and silently dropping the tail.
+      for (let i = end - 1; i >= start; i--) {
+        const cost = lines[i].length + 1;
+        if (result.length && chars + cost > MANAGED_TEXT_PAGE_CHARS) break;
+        result.unshift(lines[i]);
+        chars += cost;
+      }
+      return { lines: result, start: end - result.length };
+    };
 
     if (offset < 0) {
-      // Negative offset = start position from end, then read 'length' lines forward
-      // e.g., offset=-50, length=10 means: start 50 lines from end, read 10 lines
+      // Negative offset = a range anchored at the end. If the managed page
+      // cap truncates that range, preserve the newest lines in it.
       const fromEnd = Math.abs(offset);
-      startIndex = Math.max(0, totalLines - fromEnd);
-      linesToRead = page(startIndex, Math.min(startIndex + length, totalLines));
+      const requestedStart = Math.max(0, totalLines - fromEnd);
+      const requestedEnd = Math.min(requestedStart + length, totalLines);
+      const tail = tailPage(requestedStart, requestedEnd);
+      startIndex = tail.start;
+      linesToRead = tail.lines;
       // Don't update lastReadIndex for tail reads
     } else if (offset === 0) {
       // offset=0 means "from where I last read" (like getNewOutput).

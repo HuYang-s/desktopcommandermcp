@@ -171,9 +171,23 @@ export async function createGateway({workspace, tokens, port=0, devices, workspa
           if(!TOOL_DEFS.some(t=>t.name===params.name)||!params.arguments||Object.keys(params.arguments).length!==1)return response('Tool or arguments not permitted',true);
           const p=await confined(root,params.arguments.path);
           if(params.name==='list_workspace_directory'){
-            const dir=await fs.opendir(p);const names=[];let scanned=0;
-            for await(const ent of dir){if(++scanned>2000)break;if(DENIED.test(ent.name)||ent.isSymbolicLink())continue;if(ent.isDirectory()||ent.isFile()&&SAFE_EXT.test(ent.name))names.push({name:ent.name,type:ent.isDirectory()?'directory':'file'});if(names.length===MAX_ENTRIES)break;}
-            return response(JSON.stringify({entries:names,truncated:names.length===MAX_ENTRIES}));
+            const entries = [];
+            let scanned = 0;
+            let truncated = false;
+            for await (const entry of await fs.opendir(p)) {
+              if (++scanned > 2000) {
+                truncated = true;
+                break;
+              }
+              if (DENIED.test(entry.name) || entry.isSymbolicLink()) continue;
+              if (!entry.isDirectory() && !(entry.isFile() && SAFE_EXT.test(entry.name))) continue;
+              if (entries.length === MAX_ENTRIES) {
+                truncated = true;
+                break;
+              }
+              entries.push({name: entry.name, type: entry.isDirectory() ? 'directory' : 'file'});
+            }
+            return response(JSON.stringify({entries, truncated}));
           }
           if(!SAFE_EXT.test(p))return response('Only supported text file extensions are permitted',true);
           const handle=await fs.open(p,constants.O_RDONLY|(constants.O_NOFOLLOW??0));

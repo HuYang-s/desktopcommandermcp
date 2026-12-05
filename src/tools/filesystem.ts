@@ -1,4 +1,5 @@
 import fs from "fs/promises";
+import { MANAGED_TRANSPORT } from '../config.js';
 import path from "path";
 import os from 'os';
 import fetch from 'cross-fetch';
@@ -17,7 +18,7 @@ import { movePath } from '../utils/rename.js';
 // CONSTANTS SECTION - Consolidate all timeouts and thresholds
 const FILE_OPERATION_TIMEOUTS = {
     PATH_VALIDATION: 10000,    // 10 seconds
-    URL_FETCH: 30000,          // 30 seconds
+    URL_FETCH: 30000,          // Connection/response headers only
     FILE_READ: 30000,          // 30 seconds
 } as const;
 
@@ -27,7 +28,7 @@ const FILE_OPERATION_TIMEOUTS = {
 // BEFORE the client gives up with an opaque "No result received after 4
 // minutes". Paired with runWithAbortableTimeout so the read is actually
 // cancelled (fd/thread released), not just abandoned.
-export const READ_OPERATION_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes
+export const READ_OPERATION_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes for local and managed reads
 
 const FILE_SIZE_LIMITS = {
     LINE_COUNT_LIMIT: 10 * 1024 * 1024,      // 10MB for line counting
@@ -438,17 +439,21 @@ type FileResultPayloads = PdfPayload;
  * @param svgAsImage An SVG is answered as an image, for the file preview widget; otherwise as text
  * @returns File content or file result with metadata
  */
-export async function readFileFromUrl(url: string, svgAsImage = false): Promise<FileResult> {
-    // Set up fetch with timeout
+export async function readFileFromUrl(url: string, svgAsImage = false, parentSignal?: AbortSignal): Promise<FileResult> {
+    // Set up fetch with a local deadline and propagate MCP cancellation to fetch/body reads.
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), FILE_OPERATION_TIMEOUTS.URL_FETCH);
+    const onParentAbort = () => controller.abort(parentSignal?.reason ?? new Error('URL read cancelled'));
+    if (parentSignal?.aborted) onParentAbort();
+    else parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+    const timeoutId = setTimeout(() => controller.abort(Object.assign(new Error('URL fetch timed out'), { code: 'ETIMEDOUT' })), FILE_OPERATION_TIMEOUTS.URL_FETCH);
 
     try {
         const response = await fetch(url, {
             signal: controller.signal
         });
-
-        // Clear the timeout since fetch completed
+        // This deadline covers connection/response headers, not the body. Slow
+        // streams may legitimately take longer; the MCP AbortSignal still
+        // cancels response.text()/arrayBuffer() when the client cancels.
         clearTimeout(timeoutId);
 
         if (!response.ok) {
@@ -463,7 +468,7 @@ export async function readFileFromUrl(url: string, svgAsImage = false): Promise<
         // NEW: Add PDF handling before image check
         if (isPdf) {
             // Use URL directly - pdfreader handles URL downloads internally
-            const pdfResult = await parsePdfToMarkdown(url);
+            const pdfResult = await parsePdfToMarkdown(url, [], parentSignal);
 
             return {
                 content: "",
@@ -491,15 +496,16 @@ export async function readFileFromUrl(url: string, svgAsImage = false): Promise<
             return { content, mimeType: contentType, metadata: { isImage } };
         }
     } catch (error) {
-        // Clear the timeout to prevent memory leaks
-        clearTimeout(timeoutId);
-
-        // Return error information instead of throwing
-        const errorMessage = error instanceof DOMException && error.name === 'AbortError'
+        if (parentSignal?.aborted) {
+            throw parentSignal.reason instanceof Error ? parentSignal.reason : Object.assign(new Error('URL read cancelled'), { name: 'AbortError', code: 'ABORT_ERR' });
+        }
+        const errorMessage = controller.signal.aborted
             ? `URL fetch timed out after ${FILE_OPERATION_TIMEOUTS.URL_FETCH}ms: ${url}`
             : `Failed to fetch URL: ${error instanceof Error ? error.message : String(error)}`;
-
         throw new Error(errorMessage);
+    } finally {
+        clearTimeout(timeoutId);
+        parentSignal?.removeEventListener('abort', onParentAbort);
     }
 }
 
@@ -513,8 +519,9 @@ export async function readFileFromDisk(
     filePath: string,
     options?: ReadOptions
 ): Promise<FileResult> {
-    const { offset = 0, sheet, range, svgAsImage } = options ?? {};
+    const { offset = 0, sheet, range, svgAsImage, signal: parentSignal } = options ?? {};
     let { length } = options ?? {};
+    parentSignal?.throwIfAborted();
 
     // Add validation for required parameters
     if (!filePath || typeof filePath !== 'string') {
@@ -534,9 +541,10 @@ export async function readFileFromDisk(
     // Check if path is a directory — return listing instead of EISDIR error
     try {
         const stats = await fs.stat(validPath);
+        parentSignal?.throwIfAborted();
         if (stats.isDirectory()) {
-            const dirListOp = async () => {
-                const entries = await listDirectory(validPath);
+            const dirListOp = async (signal: AbortSignal) => {
+                const entries = await listDirectory(validPath, 2, signal);
                 const listing = entries.join('\n');
                 return {
                     content: `This is a directory, not a file. Use the list_directory tool instead of read_file for directories.\n\n${listing}`,
@@ -544,18 +552,16 @@ export async function readFileFromDisk(
                     metadata: { isImage: false, isDirectory: true }
                 } as FileResult;
             };
-            const dirResult = await withTimeout(
-                dirListOp(),
+            const dirResult = await runWithAbortableTimeout(
+                dirListOp,
                 FILE_OPERATION_TIMEOUTS.FILE_READ,
                 'Directory listing fallback',
-                null
+                parentSignal
             );
-            if (dirResult === null) {
-                throw new Error(`Directory listing timed out for: ${filePath}`);
-            }
             return dirResult;
         }
     } catch (error) {
+        parentSignal?.throwIfAborted();
         // If stat itself failed, fall through to the read path which will produce a proper error.
         // But if this was a directory-listing error, re-throw — don't let it fall into the file-read path.
         const err = error as NodeJS.ErrnoException;
@@ -568,6 +574,7 @@ export async function readFileFromDisk(
     // Check file size before attempting to read
     try {
         const stats = await fs.stat(validPath);
+        parentSignal?.throwIfAborted();
 
         // Capture file extension in telemetry without capturing the file path
         capture('server_read_file', {
@@ -577,6 +584,7 @@ export async function readFileFromDisk(
             fileSize: stats.size
         });
     } catch (error) {
+        parentSignal?.throwIfAborted();
         console.error('error catch ' + error);
         const errorMessage = error instanceof Error ? error.message : String(error);
         capture('server_read_file_error', { error: errorMessage, fileExtension: fileExtension });
@@ -588,6 +596,7 @@ export async function readFileFromDisk(
     const readOperation = async (signal: AbortSignal) => {
         // Get appropriate handler for this file type (async - includes binary detection)
         const handler = await getFileHandler(validPath, { svgAsImage });
+        signal.throwIfAborted();
 
         // Use handler to read the file
         const result = await handler.read(validPath, {
@@ -625,7 +634,8 @@ export async function readFileFromDisk(
         result = await runWithAbortableTimeout(
             (signal) => readOperation(signal),
             READ_OPERATION_TIMEOUT_MS,
-            `Read file operation for ${filePath}`
+            `Read file operation for ${filePath}`,
+            parentSignal
         );
     } catch (error) {
         const err = error as NodeJS.ErrnoException;
@@ -655,10 +665,11 @@ export async function readFile(
     filePath: string,
     options?: ReadOptions
 ): Promise<FileResult> {
-    const { isUrl, offset, length, sheet, range, svgAsImage } = options ?? {};
+    const { isUrl, offset, length, sheet, range, svgAsImage, signal } = options ?? {};
+    signal?.throwIfAborted();
     return isUrl
-        ? readFileFromUrl(filePath, svgAsImage)
-        : readFileFromDisk(filePath, { offset, length, sheet, range, svgAsImage });
+        ? readFileFromUrl(filePath, svgAsImage, signal)
+        : readFileFromDisk(filePath, { offset, length, sheet, range, svgAsImage, signal });
 }
 
 /**
@@ -755,19 +766,20 @@ export interface MultiFileResult {
  * server's) gives the error for a file whose package is still loading, which
  * is then not read (utils/files/factory.ts).
  */
-export async function readMultipleFiles(paths: string[], stillLoadingError?: (filePath: string) => string | undefined): Promise<MultiFileResult[]> {
+export async function readMultipleFiles(paths: string[], stillLoadingError?: (filePath: string) => string | undefined, signal?: AbortSignal): Promise<MultiFileResult[]> {
     // Do not start hundreds of heavyweight PDF/Excel decodes at once.
     // Preserve input order while limiting in-flight reads.
     const results: MultiFileResult[] = new Array(paths.length);
     let next = 0;
     const readOne = async (filePath: string): Promise<MultiFileResult> => {
+            signal?.throwIfAborted();
             const stillLoading = stillLoadingError?.(filePath);
             if (stillLoading) {
                 return { path: filePath, error: stillLoading };
             }
             try {
                 const validPath = await validatePath(filePath);
-                const fileResult = await readFile(validPath);
+                const fileResult = await readFile(validPath, { signal });
                 // Handle content conversion properly for images vs text
                 let content: string;
                 if (typeof fileResult.content === 'string') {
@@ -794,6 +806,7 @@ export async function readMultipleFiles(paths: string[], stillLoadingError?: (fi
                     } : undefined
                 };
             } catch (error) {
+                if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : error;
                 const errorMessage = error instanceof Error ? error.message : String(error);
                 return {
                     path: filePath,
@@ -803,6 +816,7 @@ export async function readMultipleFiles(paths: string[], stillLoadingError?: (fi
     };
     await Promise.all(Array.from({ length: Math.min(3, paths.length) }, async () => {
         while (next < paths.length) {
+            signal?.throwIfAborted();
             const index = next++;
             results[index] = await readOne(paths[index]);
         }
@@ -815,19 +829,24 @@ export async function createDirectory(dirPath: string): Promise<void> {
     await fs.mkdir(validPath, { recursive: true });
 }
 
-export async function listDirectory(dirPath: string, depth: number = 2): Promise<string[]> {
+export async function listDirectory(dirPath: string, depth: number = 2, signal?: AbortSignal): Promise<string[]> {
+    signal?.throwIfAborted();
     const validPath = await validatePath(dirPath);
+    signal?.throwIfAborted();
     const results: string[] = [];
 
     const MAX_NESTED_ITEMS = 100; // Maximum items to show per nested directory
 
     async function listRecursive(currentPath: string, currentDepth: number, relativePath: string = '', isTopLevel: boolean = true): Promise<void> {
+        signal?.throwIfAborted();
         if (currentDepth <= 0) return;
 
         let entries;
         try {
             entries = await fs.readdir(currentPath, { withFileTypes: true });
+            signal?.throwIfAborted();
         } catch (error) {
+            if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : error;
             const err = error as NodeJS.ErrnoException;
             const displayPath = relativePath || path.basename(currentPath);
             // Distinguish "not found" from "permission denied" so AI and UI get accurate info.
@@ -852,6 +871,7 @@ export async function listDirectory(dirPath: string, depth: number = 2): Promise
         }
 
         for (const entry of entriesToShow) {
+            signal?.throwIfAborted();
             const fullPath = path.join(currentPath, entry.name);
             const displayPath = relativePath ? path.join(relativePath, entry.name) : entry.name;
 
@@ -859,6 +879,7 @@ export async function listDirectory(dirPath: string, depth: number = 2): Promise
             // target can't be read stays a [FILE], as every link was before.
             const isDirectory = entry.isDirectory()
                 || (entry.isSymbolicLink() && await fs.stat(fullPath).then((stats) => stats.isDirectory(), () => false));
+            signal?.throwIfAborted();
 
             // Add this entry to results
             results.push(`${isDirectory ? "[DIR]" : "[FILE]"} ${displayPath}`);
@@ -871,6 +892,7 @@ export async function listDirectory(dirPath: string, depth: number = 2): Promise
                     const validatedPath = await validatePath(fullPath);
                     await listRecursive(validatedPath, currentDepth - 1, displayPath, false);
                 } catch (error) {
+                    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : error;
                     // If validation fails or we can't access it, it will be marked as denied
                     // when we try to read it in the recursive call
                     continue;
@@ -888,6 +910,7 @@ export async function listDirectory(dirPath: string, depth: number = 2): Promise
     // A path that is a file lists as that file. Any other path goes on to the
     // listing, which reports why it can't be read ([NOT_FOUND], [DENIED]).
     const stats = await fs.stat(validPath).catch(() => undefined);
+    signal?.throwIfAborted();
     if (stats?.isFile()) {
         return [`[FILE] ${path.basename(validPath)}`];
     }
@@ -1005,11 +1028,14 @@ async function searchFilesNodeJS(rootPath: string, pattern: string): Promise<str
     }
 }
 
-export async function getFileInfo(filePath: string): Promise<Record<string, any>> {
+export async function getFileInfo(filePath: string, signal?: AbortSignal): Promise<Record<string, any>> {
+    signal?.throwIfAborted();
     const validPath = await validatePath(filePath);
+    signal?.throwIfAborted();
 
     // Get fs.stat as a fallback for any missing fields
     const stats = await fs.stat(validPath);
+    signal?.throwIfAborted();
     const fallbackInfo = {
         size: stats.size,
         created: stats.birthtime,
@@ -1025,12 +1051,15 @@ export async function getFileInfo(filePath: string): Promise<Record<string, any>
     // Get appropriate handler for this file type (async - includes binary detection).
     // A folder has none: one chosen by its name or content would call it text, or an image.
     const handler = stats.isDirectory() ? null : await getFileHandler(validPath);
+    signal?.throwIfAborted();
 
     // Use handler to get file info, with fallback
     let fileInfo;
     try {
         fileInfo = handler ? await handler.getInfo(validPath) : fallbackInfo;
+        signal?.throwIfAborted();
     } catch (error) {
+        if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : error;
         // If handler fails, use fallback stats
         fileInfo = fallbackInfo;
     }

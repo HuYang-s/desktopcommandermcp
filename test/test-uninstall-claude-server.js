@@ -80,7 +80,9 @@ async function failures() {
     homeWith({ claude: { mcpServers: SERVERS }, own: telemetry })(home);
     fs.chmodSync(path.join(home, CLAUDE_CONFIG.linux), 0o444);
   };
-  if (isRoot()) {
+  if (process.platform === 'win32') {
+    skip('Windows ACLs do not use POSIX chmod: read-only uninstall config update not checked');
+  } else if (isRoot()) {
     skip('Root bypasses chmod write denial: read-only uninstall config update not checked');
   } else {
     const unwritable = await uninstall({ prepare: readOnly });

@@ -31,9 +31,24 @@ test('stable bumps promote prerelease patch versions, without skipping stable in
     assert.throws(() => nextStableVersion('0.3.bad'), /Invalid release version/);
 });
 
+function writeManagerFixture(tmp, version = '0.3.1') {
+    const manager = path.join(tmp, 'desktop-commander-manager');
+    const tauri = path.join(manager, 'src-tauri');
+    mkdirSync(tauri, { recursive: true });
+    writeFileSync(path.join(manager, 'package.json'), JSON.stringify({ name: 'desktop-commander-manager', version }));
+    writeFileSync(path.join(manager, 'package-lock.json'), JSON.stringify({
+        name: 'desktop-commander-manager', version, lockfileVersion: 3,
+        packages: { '': { name: 'desktop-commander-manager', version } },
+    }));
+    writeFileSync(path.join(tauri, 'tauri.conf.json'), JSON.stringify({ version }));
+    writeFileSync(path.join(tauri, 'Cargo.toml'), `[package]\nname = "desktop-commander-manager"\nversion = "${version}"\n`);
+    writeFileSync(path.join(tauri, 'Cargo.lock'), `[[package]]\nname = "desktop-commander-manager"\nversion = "${version}"\n`);
+}
+
 function fixture(current) {
     const tmp = mkdtempSync(path.join(tmpdir(), 'dc-release-promote-'));
     mkdirSync(path.join(tmp, 'src'));
+    writeManagerFixture(tmp);
     copyFileSync(path.join(root, 'manifest.template.json'), path.join(tmp, 'manifest.template.json'));
     copyFileSync(path.join(root, 'manifest.json'), path.join(tmp, 'manifest.json'));
     writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({
@@ -86,6 +101,11 @@ test('alpha patch promotion synchronizes npm, server, lockfile, TS and MCPB mani
         expectedManifest.version = '0.3.2';
         delete expectedManifest.$schema;
         assert.deepEqual(manifest, expectedManifest);
+        assert.equal(json(path.join(tmp, 'desktop-commander-manager/package.json')).version, '0.3.2');
+        assert.equal(json(path.join(tmp, 'desktop-commander-manager/package-lock.json')).version, '0.3.2');
+        assert.equal(json(path.join(tmp, 'desktop-commander-manager/src-tauri/tauri.conf.json')).version, '0.3.2');
+        assert.match(readFileSync(path.join(tmp, 'desktop-commander-manager/src-tauri/Cargo.toml'), 'utf8'), /version = "0.3.2"/);
+        assert.match(readFileSync(path.join(tmp, 'desktop-commander-manager/src-tauri/Cargo.lock'), 'utf8'), /version = "0.3.2"/);
         assert.equal(validateReleaseVersion(tmp, '0.3.2').version, '0.3.2');
     } finally {
         rmSync(tmp, { recursive: true, force: true });

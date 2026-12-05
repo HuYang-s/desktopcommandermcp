@@ -52,28 +52,34 @@ function withStandIn(setting, subPath, check) {
 }
 
 async function run() {
-    if (process.platform === 'linux') {
-        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-linux-system-chrome-'));
-        const old = process.env.DC_CHROME_EXECUTABLE;
-        try {
-            const executable = path.join(root, 'chrome');
-            fs.writeFileSync(executable, 'not executed', { mode: 0o700 });
-            process.env.DC_CHROME_EXECUTABLE = executable;
-            assert.equal(findSystemChrome(), executable);
-            fs.chmodSync(executable, 0o600);
-            assert.notEqual(findSystemChrome(), executable);
-            process.env.DC_CHROME_EXECUTABLE = root;
-            assert.notEqual(findSystemChrome(), root);
+    const explicitRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-explicit-chrome-'));
+    const explicitChrome = path.join(explicitRoot, 'chrome');
+    const previousExplicitPath = process.env.DC_CHROME_EXECUTABLE;
+    try {
+        fs.writeFileSync(explicitChrome, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        process.env.DC_CHROME_EXECUTABLE = explicitChrome;
+        assert.strictEqual(findSystemChrome(), explicitChrome,
+            'DC_CHROME_EXECUTABLE should be preferred for headless PDF rendering');
+        console.log('✓ DC_CHROME_EXECUTABLE is preferred for headless PDF rendering');
+        if (process.platform === 'linux') {
+            fs.chmodSync(explicitChrome, 0o600);
+            assert.notEqual(findSystemChrome(), explicitChrome,
+                'Linux must reject a non-executable configured browser');
+            process.env.DC_CHROME_EXECUTABLE = explicitRoot;
+            assert.notEqual(findSystemChrome(), explicitRoot,
+                'Linux must reject a directory configured as a browser');
             process.env.DC_CHROME_EXECUTABLE = 'relative/chrome';
-            assert.notEqual(findSystemChrome(), 'relative/chrome');
-            console.log('Linux configured browser: absolute executable file accepted; non-executable, directory and relative path rejected.');
-        } finally {
-            if (old === undefined) delete process.env.DC_CHROME_EXECUTABLE;
-            else process.env.DC_CHROME_EXECUTABLE = old;
-            fs.rmSync(root, {recursive:true,force:true});
+            assert.notEqual(findSystemChrome(), 'relative/chrome',
+                'Linux must reject a relative configured browser path');
+            console.log('✓ Linux browser path requires an absolute executable regular file');
         }
-        return;
+    } finally {
+        if (previousExplicitPath === undefined) delete process.env.DC_CHROME_EXECUTABLE;
+        else process.env.DC_CHROME_EXECUTABLE = previousExplicitPath;
+        fs.rmSync(explicitRoot, { recursive: true, force: true });
     }
+    if (process.platform === 'linux') return;
+
     if (process.platform !== 'win32') {
         return skip('Chrome in the folders Windows names (ProgramFiles, …): Windows only');
     }

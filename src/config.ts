@@ -20,4 +20,9 @@ export const DEFAULT_COMMAND_TIMEOUT = 1000; // milliseconds
 // own client use, and an answer capped at 60 s arrived just after the client had
 // given up (-32001 "Request timed out", #447). The margin leaves time to build
 // and deliver the answer.
-export const MAX_PROCESS_WAIT_MS = 50000;
+// Return early for managed tunnel sessions; long-running OS processes continue
+// and can be polled by PID. The local stdio default remains unchanged.
+export const MANAGED_TRANSPORT = process.env.DC_MANAGED_TRANSPORT === "1";
+export const MAX_PROCESS_WAIT_MS = MANAGED_TRANSPORT ? 15000 : 50000;
+export const MANAGED_TEXT_PAGE_CHARS = 128 * 1024;
+export const MANAGED_RESPONSE_BYTES = 1024 * 1024;

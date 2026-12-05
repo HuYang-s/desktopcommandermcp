@@ -474,7 +474,7 @@ function App() {
           <div><strong>{platformLabel(bootstrap.platform)}</strong><span>{bootstrap.architecture}</span></div>
           <span className="online-dot" />
         </div>
-        <div className="sidebar-footer">版本 {bootstrap.appVersion}</div>
+        <div className="sidebar-footer" title={`构建时间（Unix）：${bootstrap.buildTimestamp}`}>Manager v{bootstrap.appVersion} · Worker v{bootstrap.workerVersion}<small>Commit {bootstrap.gitCommit}</small></div>
       </aside>
 
       <main className="main-panel">
@@ -546,7 +546,7 @@ function App() {
                     const runtime = managedTunnels.find((item) => item.profileId === profile.id);
                     const running = runtime?.running;
                     const active = running || runtime?.recovering || runtime?.restartExhausted;
-                    const ready = instances.some((item) => item.managed && item.profileId === profile.id && item.mcp.ok && item.mcp.exact_tool_names === true);
+                    const ready = instances.some((item) => item.managed && item.profileId === profile.id && item.mcp.ok && item.mcp.exact_tool_names === true && item.transport?.ok === true);
                     const external = instances.some((item) => item.mcp.server === "desktop-commander" && !item.managed);
                     return (
                       <article className={selectedProfileId === profile.id ? "profile-card selected" : "profile-card"} key={profile.id}>
@@ -627,7 +627,33 @@ function App() {
           {page === "settings" && (
             <>
               <section className="welcome-row"><div><h2>管理器设置</h2><p>配置本机项目目录、运行时和默认日志行为。</p></div><button className="button button-primary" onClick={() => void saveSettings()} disabled={busy}><Check size={16} />保存设置</button></section>
-              <div className="settings-layout"><div className="panel-card settings-card"><div className="section-heading"><div><h3>运行环境</h3><p>Desktop Commander MCP 项目和依赖路径</p></div><Cpu size={18} className="muted-icon" /></div><label className="field-label">默认项目目录</label><input className="field-input" value={settingsDraft?.defaultProjectRoot ?? ""} onChange={(event) => setSettingsDraft((d) => d ? { ...d, defaultProjectRoot: event.target.value } : d)} placeholder="/path/to/desktopcommandermcp" /><div className="field-hint">目录中需要包含 deploy/check-tunnel-health.mjs 和 dist/index.js。</div><label className="field-label">Node.js 可执行文件</label><input className="field-input" value={settingsDraft?.nodePath ?? ""} onChange={(event) => setSettingsDraft((d) => d ? { ...d, nodePath: event.target.value } : d)} placeholder="node 或绝对路径" /><label className="field-label">OpenAI Tunnel Client 路径</label><input className="field-input" value={settingsDraft?.tunnelClientPath ?? ""} onChange={(event) => setSettingsDraft((d) => d ? { ...d, tunnelClientPath: event.target.value } : d)} placeholder="留空时自动查找项目旁的官方客户端" /><label className="field-label">日志级别</label><select className="field-input" value={settingsDraft?.logLevel ?? "info"} onChange={(event) => setSettingsDraft((d) => d ? { ...d, logLevel: event.target.value } : d)}><option value="info">Info</option><option value="debug">Debug</option><option value="warn">Warn</option><option value="error">Error</option></select></div><div className="panel-card settings-card"><div className="section-heading"><div><h3>本地存储位置</h3><p>管理器配置与运行日志保存在当前用户目录</p></div><FolderOpen size={18} className="muted-icon" /></div><div className="path-block"><span>配置目录</span><code>{bootstrap.configDir}</code></div><div className="path-block"><span>日志目录</span><code>{bootstrap.logsDir}</code></div><div className="settings-note"><ShieldCheck size={17} /><span>API Key 由操作系统凭据库管理，不保存在上述目录。</span></div></div></div>
+              <div className="settings-layout"><div className="panel-card settings-card"><div className="section-heading"><div><h3>运行环境</h3><p>Desktop Commander MCP 项目和依赖路径</p></div><Cpu size={18} className="muted-icon" /></div><label className="field-label">默认项目目录</label><input className="field-input" value={settingsDraft?.defaultProjectRoot ?? ""} onChange={(event) => setSettingsDraft((d) => d ? { ...d, defaultProjectRoot: event.target.value } : d)} placeholder="/path/to/desktopcommandermcp" /><div className="field-hint">目录中需要包含 deploy/check-tunnel-health.mjs 和 dist/index.js。</div><label className="field-label">Node.js 可执行文件</label><input className="field-input" value={settingsDraft?.nodePath ?? ""} onChange={(event) => setSettingsDraft((d) => d ? { ...d, nodePath: event.target.value } : d)} placeholder="node 或绝对路径" /><label className="field-label">OpenAI Tunnel Client 路径</label><input className="field-input" value={settingsDraft?.tunnelClientPath ?? ""} onChange={(event) => setSettingsDraft((d) => d ? { ...d, tunnelClientPath: event.target.value } : d)} placeholder="留空时自动查找项目旁的官方客户端" />{bootstrap.platform === "windows" && (
+                <>
+                  <label className="field-label">
+                    <input
+                      type="checkbox"
+                      checked={settingsDraft?.runAsAdmin ?? false}
+                      onChange={(event) => setSettingsDraft((d) => d ? { ...d, runAsAdmin: event.target.checked } : d)}
+                    />
+                    以管理员权限运行 MCP Worker
+                  </label>
+                  <div className="field-hint">启用后仅 MCP Worker 通过 gsudo 提权；管理器和 Tunnel Client 仍以当前用户运行。首次提权或授权缓存失效时，Windows 可能要求确认。请仅对可信项目启用。</div>
+                </>
+              )}
+              {bootstrap.platform === "macos" && (
+                <>
+                  <label className="field-label">
+                    <input
+                      type="checkbox"
+                      checked={settingsDraft?.runAsAdmin ?? false}
+                      onChange={(event) => setSettingsDraft((d) => d ? { ...d, runAsAdmin: event.target.checked } : d)}
+                    />
+                    以 Root 权限运行 MCP Worker
+                  </label>
+                  <div className="field-hint">仅 MCP Worker 通过 macOS sudo 提权；管理器和 Tunnel Client 仍以当前用户运行。需要授权时会弹出系统密码输入框，密码不会保存；授权缓存有效期遵循 macOS sudo 系统策略。Root Worker 可访问系统级文件、进程和配置，请仅对可信项目启用。</div>
+                </>
+              )}
+              <label className="field-label">日志面板最低显示级别</label><select className="field-input" value={settingsDraft?.logLevel ?? "info"} onChange={(event) => setSettingsDraft((d) => d ? { ...d, logLevel: event.target.value } : d)}><option value="info">Info</option><option value="debug">Debug</option><option value="warn">Warn</option><option value="error">Error</option></select></div><div className="panel-card settings-card"><div className="section-heading"><div><h3>本地存储位置</h3><p>管理器配置与运行日志保存在当前用户目录</p></div><FolderOpen size={18} className="muted-icon" /></div><div className="path-block"><span>配置目录</span><code>{bootstrap.configDir}</code></div><div className="path-block"><span>日志目录</span><code>{bootstrap.logsDir}</code></div><div className="settings-note"><ShieldCheck size={17} /><span>API Key 由操作系统凭据库管理，不保存在上述目录。</span></div></div></div>
             </>
           )}
         </div>
@@ -648,7 +674,16 @@ function MetricCard({ icon: Icon, label, value, note, tone = "neutral" }: { icon
 
 function InstanceRow({ instance, onDiagnose }: { instance: TunnelInstance; onDiagnose: () => void }) {
   const isTarget = instance.mcp.server === "desktop-commander";
-  return <div className="instance-row"><div className={isTarget ? "instance-symbol target" : "instance-symbol"}>{isTarget ? <Command size={17} /> : <Terminal size={17} />}</div><div className="instance-main"><strong>{instance.mcp.server || "未知 MCP 服务"}</strong><span>PID {instance.pid} <i /> 127.0.0.1:{instance.port}</span></div><span className={instance.mcp.ok && isTarget ? "status-chip status-live" : "status-chip status-muted"}><span />{instance.mcp.ok && isTarget ? "健康" : isTarget ? "待诊断" : "外部实例"}</span><button className="text-button" onClick={onDiagnose}>诊断 <ChevronRight size={14} /></button></div>;
+  const versionFailed = instance.mcp.version_ok === false;
+  const healthy = isTarget && instance.mcp.ok && instance.transport?.ok === true && !versionFailed;
+  const statusLabel = !isTarget ? "外部实例"
+    : versionFailed ? (instance.mcp.version ? "版本不一致" : "版本未上报")
+    : instance.mcp.failure === "tool_inventory_unverified" ? "工具清单未验证"
+    : instance.mcp.failure === "unexpected_tool_count" || instance.mcp.failure === "unexpected_tool_names" ? "工具清单不匹配"
+    : instance.mcp.failure === "mcp_not_initialized" ? "MCP 未初始化"
+    : instance.transport?.ok === false ? "传输异常"
+    : healthy ? "健康" : "待诊断";
+  return <div className="instance-row"><div className={isTarget ? "instance-symbol target" : "instance-symbol"}>{isTarget ? <Command size={17} /> : <Terminal size={17} />}</div><div className="instance-main"><strong>{instance.mcp.server || "未知 MCP 服务"}</strong><span>PID {instance.pid} <i /> 127.0.0.1:{instance.port}{instance.mcp.version ? " · Worker v" + instance.mcp.version : " · Worker 版本未上报"}{instance.transport?.poll_age_seconds != null ? " · 最近轮询 " + instance.transport.poll_age_seconds + "秒前" : ""}</span></div><span className={healthy ? "status-chip status-live" : "status-chip status-muted"}><span />{statusLabel}</span><button className="text-button" onClick={onDiagnose}>诊断 <ChevronRight size={14} /></button></div>;
 }
 
 function EmptyState({ title, detail, action, onAction }: { title: string; detail: string; action?: string; onAction?: () => void }) {

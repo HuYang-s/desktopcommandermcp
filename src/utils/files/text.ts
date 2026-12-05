@@ -14,7 +14,6 @@
  */
 
 import fs from "fs/promises";
-import path from "path";
 import { once } from 'events';
 import { createReadStream } from 'fs';
 import { createInterface, Interface } from 'readline';
@@ -154,27 +153,21 @@ export class TextFileHandler implements FileHandler {
         return lines;
     }
 
-    /**
-     * Get file line count (for files under size limit)
-     */
+    /** The caller has already checked the size limit for reporting a total. */
     private async getFileLineCount(
         filePath: string,
-        signal?: AbortSignal,
-        encoding: 'utf8' | 'utf16le' = 'utf8'
+        encoding: 'utf8' | 'utf16le',
+        signal?: AbortSignal
     ): Promise<number | undefined> {
         try {
-            const stats = await fs.stat(filePath);
-            if (stats.size < FILE_SIZE_LIMITS.LINE_COUNT_LIMIT) {
-                let content = await fs.readFile(filePath, { encoding, signal });
-                if (encoding === 'utf16le' && content.charCodeAt(0) === 0xfeff) {
-                    content = content.slice(1);
-                }
-                return TextFileHandler.countLines(content);
+            let content = await fs.readFile(filePath, { encoding, signal });
+            if (encoding === 'utf16le' && content.charCodeAt(0) === 0xfeff) {
+                content = content.slice(1);
             }
-        } catch (error) {
-            // If we can't read the file, return undefined
+            return TextFileHandler.countLines(content);
+        } catch {
+            return undefined;
         }
-        return undefined;
     }
 
     /**
@@ -257,96 +250,67 @@ export class TextFileHandler implements FileHandler {
         includeStatusMessage: boolean = true,
         signal?: AbortSignal
     ): Promise<FileResult> {
-        const stats = await fs.stat(filePath);
-        const fileSize = stats.size;
+        const { size } = await fs.stat(filePath);
         const encoding = await this.detectTextEncoding(filePath);
-        const totalLines = await this.getFileLineCount(filePath, signal, encoding);
+        const dataStart = encoding === 'utf16le' ? 2 : undefined;
+        const reportTotal = includeStatusMessage && size < FILE_SIZE_LIMITS.LINE_COUNT_LIMIT;
 
-        // UTF-16LE needs character-aware streaming. Skip the two-byte BOM and keep
-        // the same line pagination/status semantics as ordinary text reads.
-        if (encoding === 'utf16le') {
-            if (offset < 0) {
-                return await this.readFromEndWithReadline(
-                    filePath, Math.abs(offset), mimeType, includeStatusMessage,
-                    totalLines, signal, 'utf16le', 2
-                );
-            }
-            return await this.readFromStartWithReadline(
-                filePath, offset, length, mimeType, includeStatusMessage,
-                totalLines, signal, 'utf16le', 2
-            );
-        }
-
-        // For negative offsets (tail behavior), use reverse reading
         if (offset < 0) {
-            const requestedLines = Math.abs(offset);
+            if (!Number.isInteger(offset)) throw new RangeError('Tail offset must be a whole number of lines');
+            const requestedLines = -offset;
+            const start = size > FILE_SIZE_LIMITS.LARGE_FILE_THRESHOLD &&
+                requestedLines <= READ_PERFORMANCE_THRESHOLDS.SMALL_READ_THRESHOLD
+                ? await this.findLastLinesStart(filePath, requestedLines, encoding, signal)
+                : dataStart;
+            return this.readFromEndWithReadline(filePath, requestedLines, mimeType,
+                includeStatusMessage, reportTotal, signal, encoding, start);
+        }
 
-            if (fileSize > FILE_SIZE_LIMITS.LARGE_FILE_THRESHOLD &&
-                requestedLines <= READ_PERFORMANCE_THRESHOLDS.SMALL_READ_THRESHOLD) {
-                return await this.readLastNLinesReverse(filePath, requestedLines, mimeType, includeStatusMessage, totalLines, signal);
-            } else {
-                return await this.readFromEndWithReadline(filePath, requestedLines, mimeType, includeStatusMessage, totalLines, signal);
-            }
+        const totalLines = reportTotal ? await this.getFileLineCount(filePath, encoding, signal) : undefined;
+        if (encoding === 'utf8' && size >= FILE_SIZE_LIMITS.LARGE_FILE_THRESHOLD &&
+            offset > READ_PERFORMANCE_THRESHOLDS.DEEP_OFFSET_THRESHOLD) {
+            return this.readFromDeepOffset(filePath, offset, length, mimeType, includeStatusMessage, totalLines, signal);
         }
-        // For positive offsets
-        else {
-            if (fileSize < FILE_SIZE_LIMITS.LARGE_FILE_THRESHOLD || offset === 0) {
-                return await this.readFromStartWithReadline(filePath, offset, length, mimeType, includeStatusMessage, totalLines, signal);
-            } else {
-                if (offset > READ_PERFORMANCE_THRESHOLDS.DEEP_OFFSET_THRESHOLD) {
-                    return await this.readFromDeepOffset(filePath, offset, length, mimeType, includeStatusMessage, totalLines, signal);
-                } else {
-                    return await this.readFromStartWithReadline(filePath, offset, length, mimeType, includeStatusMessage, totalLines, signal);
-                }
-            }
-        }
+        return this.readFromStartWithReadline(filePath, offset, length, mimeType,
+            includeStatusMessage, totalLines, signal, encoding, dataStart);
     }
 
     /**
-     * Read last N lines efficiently: find where they start by reading the file
-     * backwards, then read them from there as readline does for smaller files
+     * Locate the last n lines without decoding the whole file. UTF-16LE
+     * offsets must stay on code-unit boundaries, including across chunks.
      */
-    private async readLastNLinesReverse(
-        filePath: string,
-        n: number,
-        mimeType: string,
-        includeStatusMessage: boolean = true,
-        fileTotalLines?: number,
-        signal?: AbortSignal
-    ): Promise<FileResult> {
-        const start = await this.findLastLinesStart(filePath, n, signal);
-        return this.readFromEndWithReadline(filePath, n, mimeType, includeStatusMessage, fileTotalLines, signal, undefined, start);
-    }
-
-    /**
-     * Byte position where the last `n` lines start, found by reading 8 KB chunks
-     * backwards and finding line breaks by lineBreakBetween. A line break at the
-     * very end ends the last line instead of starting another.
-     */
-    private async findLastLinesStart(filePath: string, n: number, signal?: AbortSignal): Promise<number> {
+    private async findLastLinesStart(
+        filePath: string, n: number, encoding: 'utf8' | 'utf16le', signal?: AbortSignal
+    ): Promise<number> {
         const fd = await fs.open(filePath, 'r');
         try {
             const { size } = await fd.stat();
+            const unitSize = encoding === 'utf16le' ? 2 : 1;
+            const dataStart = encoding === 'utf16le' ? 2 : 0;
             const buffer = Buffer.alloc(READ_PERFORMANCE_THRESHOLDS.CHUNK_SIZE);
-            let position = size;
+            // The UTF-16LE decoder ignores an incomplete final code unit.
+            let position = size - size % unitSize;
             let breaks = 0;
-            let after = -1; // the byte after buffer[i]; -1 at the end of the file
+            let after = -1;
 
-            while (position > 0) {
+            while (position > dataStart) {
                 throwIfAborted(signal);
-                const readSize = Math.min(buffer.length, position);
+                const readSize = Math.min(buffer.length, position - dataStart);
                 position -= readSize;
-                await fd.read(buffer, 0, readSize, position);
+                const { bytesRead } = await fd.read(buffer, 0, readSize, position);
+                // A short read can follow a concurrent truncate. Let the forward
+                // reader recover the tail instead of scanning stale buffer data.
+                if (bytesRead !== readSize) return dataStart;
 
-                for (let i = readSize - 1; i >= 0; i--) {
-                    const byte = buffer[i];
-                    if (after !== -1 && lineBreakBetween(byte, after) && ++breaks === n) {
-                        return position + i + 1;
+                for (let i = readSize - unitSize; i >= 0; i -= unitSize) {
+                    const unit = unitSize === 1 ? buffer[i] : buffer.readUInt16LE(i);
+                    if (after !== -1 && lineBreakBetween(unit, after) && ++breaks === n) {
+                        return position + i + unitSize;
                     }
-                    after = byte;
+                    after = unit;
                 }
             }
-            return 0;
+            return dataStart;
         } finally {
             await fd.close();
         }
@@ -388,36 +352,27 @@ export class TextFileHandler implements FileHandler {
         filePath: string,
         requestedLines: number,
         mimeType: string,
-        includeStatusMessage: boolean = true,
-        fileTotalLines?: number,
+        includeStatusMessage: boolean,
+        reportTotal: boolean,
         signal?: AbortSignal,
         encoding?: BufferEncoding,
         start?: number
     ): Promise<FileResult> {
-        const buffer: string[] = new Array(requestedLines);
-        let bufferIndex = 0;
+        // Grow only as lines arrive: a tail request may exceed the file's
+        // length, including requests larger than JavaScript's array limit.
+        const buffer: string[] = [];
         let totalLines = 0;
-
         await this.withLineReader(filePath, { signal, encoding, start }, async (rl) => {
             for await (const line of rl) {
-                buffer[bufferIndex] = line;
-                bufferIndex = (bufferIndex + 1) % requestedLines;
+                buffer[totalLines % requestedLines] = line;
                 totalLines++;
             }
         });
 
-        let result: string[];
-        if (totalLines >= requestedLines) {
-            result = [
-                ...buffer.slice(bufferIndex),
-                ...buffer.slice(0, bufferIndex)
-            ].filter(line => line !== undefined);
-        } else {
-            result = buffer.slice(0, totalLines);
-        }
-
+        const first = totalLines > requestedLines ? totalLines % requestedLines : 0;
+        const result = first ? buffer.slice(first).concat(buffer.slice(0, first)) : buffer;
         const content = includeStatusMessage
-            ? `${this.generateEnhancedStatusMessage(result.length, -requestedLines, fileTotalLines, true)}\n\n${result.join('\n')}`
+            ? `${this.generateEnhancedStatusMessage(result.length, -requestedLines, reportTotal ? totalLines : undefined, true)}\n\n${result.join('\n')}`
             : result.join('\n');
 
         return { content, mimeType, metadata: {} };

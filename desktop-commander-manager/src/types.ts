@@ -15,12 +15,16 @@ export interface Settings {
   nodePath: string;
   tunnelClientPath: string;
   logLevel: string;
+  runAsAdmin: boolean;
 }
 
 export interface Bootstrap {
   platform: string;
   architecture: string;
   appVersion: string;
+  workerVersion: string;
+  gitCommit: string;
+  buildTimestamp: string;
   configDir: string;
   logsDir: string;
   profiles: Profile[];
@@ -30,6 +34,8 @@ export interface Bootstrap {
 
 export interface McpIdentity {
   server: string | null;
+  version?: string | null;
+  version_ok?: boolean | null;
   initialized: boolean;
   identity_ok: boolean;
   tool_count: number | null;
@@ -45,6 +51,7 @@ export interface TunnelInstance {
   pid: number;
   port: number;
   mcp: McpIdentity;
+  transport?: { live: boolean; ready: boolean; poll_age_seconds: number | null; poll_fresh: boolean; ok: boolean } | null;
   managed: boolean;
   profileId: string | null;
   startedAt: string | null;

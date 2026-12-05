@@ -43,7 +43,7 @@ try {
             .replace("install_prefix=/usr/local", `install_prefix=${quote(installed)}`)
             .replaceAll("</dev/tty", `<${quote(terminalInput)}`));
         // GNU tar runs gzip for -z, so Linux needs it here too (macOS's tar has its own).
-        for (const tool of ["awk", "mkdir", "dirname", "mktemp", "rm", "mv", "tar", "gzip", "shasum", "sha256sum", "cp"]) {
+        for (const tool of ["awk", "mkdir", "dirname", "mktemp", "rm", "mv", "tar", "gzip", "shasum", "sha256sum", "cp", "chmod"]) {
             const found = spawnSync("/bin/sh", ["-c", `command -v ${tool}`], { encoding: "utf8" });
             if (found.status === 0) {
                 symlinkSync(found.stdout.trim(), path.join(bin, tool));

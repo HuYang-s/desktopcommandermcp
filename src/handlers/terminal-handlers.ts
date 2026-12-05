@@ -19,24 +19,24 @@ import { ServerResult } from '../types.js';
 /**
  * Handle start_process command (improved execute_command)
  */
-export async function handleStartProcess(args: unknown): Promise<ServerResult> {
+export async function handleStartProcess(args: unknown, signal?: AbortSignal): Promise<ServerResult> {
     const parsed = StartProcessArgsSchema.parse(args);
-    return startProcess(parsed);
+    return startProcess(parsed, undefined, signal);
 }
 
 /**
  * Handle read_process_output command (improved read_output)
  */
-export async function handleReadProcessOutput(args: unknown): Promise<ServerResult> {
+export async function handleReadProcessOutput(args: unknown, signal?: AbortSignal): Promise<ServerResult> {
     const parsed = ReadProcessOutputArgsSchema.parse(args);
-    return readProcessOutput(parsed);
+    return readProcessOutput(parsed, undefined, signal);
 }
 
 /**
  * Handle interact_with_process command (improved send_input)
  */
-export async function handleInteractWithProcess(args: unknown): Promise<ServerResult> {
-    return interactWithProcess(args);
+export async function handleInteractWithProcess(args: unknown, signal?: AbortSignal): Promise<ServerResult> {
+    return interactWithProcess(args, undefined, signal);
 }
 
 /**

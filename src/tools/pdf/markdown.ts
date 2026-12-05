@@ -335,17 +335,20 @@ function windowsChromePaths(): string[] {
  * Returns the executable path if found, undefined otherwise
  */
 export function findSystemChrome(): string | undefined {
-    // Explicit operator-owned launch setting for headless Linux hosts with a
-    // preinstalled browser outside the system paths. Never read it from a
-    // caller's PDF options or front matter.
-    if (process.platform === 'linux' && process.env.DC_CHROME_EXECUTABLE) {
-        const candidate = process.env.DC_CHROME_EXECUTABLE;
-        try {
-            if (isAbsolute(candidate) && statSync(candidate).isFile()) {
-                accessSync(candidate, constants.X_OK);
-                return candidate;
-            }
-        } catch { /* Fall back to the standard trusted system locations. */ }
+    // Explicit operator-owned launch setting for headless deployments. On Linux,
+    // require an absolute regular executable file; never trust caller PDF options.
+    const configuredPath = process.env.DC_CHROME_EXECUTABLE;
+    if (configuredPath) {
+        if (process.platform === 'linux') {
+            try {
+                if (isAbsolute(configuredPath) && statSync(configuredPath).isFile()) {
+                    accessSync(configuredPath, constants.X_OK);
+                    return configuredPath;
+                }
+            } catch { /* Fall back to the standard trusted system locations. */ }
+        } else if (existsSync(configuredPath)) {
+            return configuredPath;
+        }
     }
     const paths: string[] = process.platform === 'win32'
         ? windowsChromePaths()
@@ -756,25 +759,48 @@ export function ensureChromeAvailable(): void {
     });
 }
 
-async function loadPdfToBuffer(source: string): Promise<Buffer | ArrayBuffer> {
+async function loadPdfToBuffer(source: string, parentSignal?: AbortSignal): Promise<Buffer | ArrayBuffer> {
+    parentSignal?.throwIfAborted();
     if (isUrl(source)) {
-        const response = await fetch(source);
-        if (!response.ok) throw new Error(`PDF fetch failed: HTTP ${response.status}`);
-        return await response.arrayBuffer();
+        const controller = new AbortController();
+        const onParentAbort = () => controller.abort(parentSignal?.reason ?? new Error('PDF URL read cancelled'));
+        if (parentSignal?.aborted) onParentAbort();
+        else parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+        const timeoutId = setTimeout(() => controller.abort(Object.assign(new Error('PDF URL response headers timed out'), { code: 'ETIMEDOUT' })), 30000);
+        try {
+            const response = await fetch(source, { signal: controller.signal });
+            clearTimeout(timeoutId);
+            if (!response.ok) throw new Error(`PDF fetch failed: HTTP ${response.status}`);
+            const data = await response.arrayBuffer();
+            parentSignal?.throwIfAborted();
+            return data;
+        } catch (error) {
+            if (parentSignal?.aborted) throw parentSignal.reason instanceof Error ? parentSignal.reason : error;
+            if (controller.signal.aborted) throw new Error('PDF URL response headers timed out after 30000ms');
+            throw error;
+        } finally {
+            clearTimeout(timeoutId);
+            parentSignal?.removeEventListener('abort', onParentAbort);
+        }
     } else {
-        return await fs.readFile(source);
+        const data = await fs.readFile(source, parentSignal ? { signal: parentSignal } : undefined);
+        parentSignal?.throwIfAborted();
+        return data;
     }
 }
 
 /**
  * Convert PDF to Markdown using @opendocsg/pdf2md
  */
-export async function parsePdfToMarkdown(source: string, pageNumbers: number[] | PageRange = []): Promise<PdfParseResult> {
+export async function parsePdfToMarkdown(source: string, pageNumbers: number[] | PageRange = [], signal?: AbortSignal): Promise<PdfParseResult> {
     try {
-        const data = await loadPdfToBuffer(source);
+        const data = await loadPdfToBuffer(source, signal);
+        signal?.throwIfAborted();
 
         // @ts-ignore: Type definition mismatch for ESM usage
-        return await pdf2md(new Uint8Array(data), pageNumbers);
+        const result = await pdf2md(new Uint8Array(data), pageNumbers);
+        signal?.throwIfAborted();
+        return result;
 
     } catch (error) {
         console.error("Error converting PDF to Markdown (v3):", error);

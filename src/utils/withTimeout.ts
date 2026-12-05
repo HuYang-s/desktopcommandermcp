@@ -76,10 +76,24 @@ export function withTimeout<T>(
 export function runWithAbortableTimeout<T>(
     operation: (signal: AbortSignal) => Promise<T>,
     timeoutMs: number,
-    operationName: string
+    operationName: string,
+    parentSignal?: AbortSignal
 ): Promise<T> {
+    const abortError = (reason?: unknown): Error => {
+        if (reason instanceof Error) return reason;
+        const error = new Error(`${operationName} was cancelled`);
+        error.name = 'AbortError';
+        (error as NodeJS.ErrnoException).code = 'ABORT_ERR';
+        return error;
+    };
+
+    if (parentSignal?.aborted) {
+        return Promise.reject(abortError(parentSignal.reason));
+    }
+
     const controller = new AbortController();
-    let timeoutId: NodeJS.Timeout;
+    let timeoutId: NodeJS.Timeout | undefined;
+    let parentAbortListener: (() => void) | undefined;
 
     const timeout = new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
@@ -91,9 +105,27 @@ export function runWithAbortableTimeout<T>(
         }, timeoutMs);
     });
 
-    // Normalize synchronous throws into a rejected promise so the timer is
-    // cleared by the same cleanup path. Promise.race observes late rejections.
-    const op = Promise.resolve().then(() => operation(controller.signal));
+    const parentAbort = new Promise<never>((_, reject) => {
+        if (!parentSignal) return;
+        parentAbortListener = () => {
+            const error = abortError(parentSignal.reason);
+            // Settle the parent cancellation before abort listeners reject the operation.
+            reject(error);
+            controller.abort(error);
+        };
+        if (parentSignal.aborted) parentAbortListener();
+        else parentSignal.addEventListener('abort', parentAbortListener, { once: true });
+    });
 
-    return Promise.race([op, timeout]).finally(() => clearTimeout(timeoutId));
+    // Normalize synchronous throws into a rejected promise so the timer and
+    // parent listener are always cleared by the same cleanup path.
+    const op = Promise.resolve().then(() => {
+        if (controller.signal.aborted) throw abortError(controller.signal.reason);
+        return operation(controller.signal);
+    });
+
+    return Promise.race([op, timeout, parentAbort]).finally(() => {
+        if (timeoutId) clearTimeout(timeoutId);
+        if (parentSignal && parentAbortListener) parentSignal.removeEventListener('abort', parentAbortListener);
+    });
 }

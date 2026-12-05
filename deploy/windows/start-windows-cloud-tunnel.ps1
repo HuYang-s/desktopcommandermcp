@@ -5,7 +5,8 @@ param(
     [string]$TunnelClient,
     [string]$NodePath,
     [switch]$ValidateOnly,
-    [switch]$NonInteractive
+    [switch]$NonInteractive,
+    [switch]$RunAsAdmin
 )
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path -LiteralPath $ProjectRoot).Path
@@ -24,6 +25,13 @@ function Quote-Argument([string]$value) {
 }
 $uri = ([System.Uri]::new($preload)).AbsoluteUri
 $command = (Quote-Argument $node) + ' --import ' + (Quote-Argument $uri) + ' ' + (Quote-Argument $entry) + ' --offline-startup --managed-shutdown'
+if ($RunAsAdmin) {
+    $gsudoCommand = Get-Command gsudo.exe -CommandType Application -ErrorAction SilentlyContinue
+    if (!$gsudoCommand) { $gsudoCommand = Get-Command gsudo -CommandType Application -ErrorAction SilentlyContinue }
+    if (!$gsudoCommand) { throw '管理员模式需要 gsudo。请先运行：winget install gerardog.gsudo' }
+    # Direct mode preserves the redirected stdio pipes used by the MCP worker.
+    $command = (Quote-Argument $gsudoCommand.Source) + ' -d ' + $command
+}
 $profile = [ordered]@{
     config_version = 1
     control_plane = @{ base_url = 'https://api.openai.com'; tunnel_id = $TunnelId; api_key = 'env:CONTROL_PLANE_API_KEY' }

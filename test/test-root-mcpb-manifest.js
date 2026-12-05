@@ -40,6 +40,17 @@ test('version sync keeps alpha private and refreshes root manifest for stable re
 
     try {
         mkdirSync(path.join(tmp, 'src'));
+        const manager = path.join(tmp, 'desktop-commander-manager');
+        const tauri = path.join(manager, 'src-tauri');
+        mkdirSync(tauri, { recursive: true });
+        writeFileSync(path.join(manager, 'package.json'), JSON.stringify({ name: 'desktop-commander-manager', version: '0.3.1' }));
+        writeFileSync(path.join(manager, 'package-lock.json'), JSON.stringify({
+            name: 'desktop-commander-manager', version: '0.3.1', lockfileVersion: 3,
+            packages: { '': { name: 'desktop-commander-manager', version: '0.3.1' } },
+        }));
+        writeFileSync(path.join(tauri, 'tauri.conf.json'), JSON.stringify({ version: '0.3.1' }));
+        writeFileSync(path.join(tauri, 'Cargo.toml'), '[package]\nname = "desktop-commander-manager"\nversion = "0.3.1"\n');
+        writeFileSync(path.join(tauri, 'Cargo.lock'), '[[package]]\nname = "desktop-commander-manager"\nversion = "0.3.1"\n');
         writeFileSync(path.join(tmp, 'manifest.template.json'), template);
         writeFileSync(path.join(tmp, 'manifest.json'), JSON.stringify(stable, null, 2) + '\n');
         writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ version: '0.3.2-alpha.1' }));

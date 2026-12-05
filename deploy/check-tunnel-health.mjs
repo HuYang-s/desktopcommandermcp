@@ -4,7 +4,8 @@ import { existsSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { expectedToolNames, matchesToolInventory } from './desktop-commander-tool-inventory.mjs';
-import { selectTunnelCandidate } from './tunnel-health-selection.mjs';
+import { selectTunnelCandidate, macTunnelPids } from './tunnel-health-selection.mjs';
+import { checkTransport } from './tunnel-transport-health.mjs';
 
 const options = {
   client: { type: 'string' },
@@ -14,10 +15,14 @@ const options = {
   'max-poll-age': { type: 'string' },
   'expected-server': { type: 'string' },
   'expected-tools': { type: 'string' },
+  'expected-version': { type: 'string' },
   'exact-tools': { type: 'boolean' },
   list: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 };
+
+const workerPackage = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const defaultWorkerVersion = workerPackage.version;
 
 const probeEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^CONTROL_PLANE_|^OPENAI_(API_KEY|ADMIN_KEY|ACCESS_TOKEN)$/i.test(key)));
 
@@ -37,11 +42,10 @@ function macListeners(pid) {
 }
 
 function discoverMac() {
-  const result = spawnSync('/usr/bin/pgrep', ['-x', 'tunnel-client'], { encoding: 'utf8', timeout: 5000, env: probeEnv });
+  const result = spawnSync('/bin/ps', ['-axo', 'pid=,comm='], { encoding: 'utf8', timeout: 5000, maxBuffer: 4 * 1024 * 1024, env: probeEnv });
   if (result.error) throw result.error;
-  if (result.status === 1) return [];
   if (result.status !== 0) throw new Error('Unable to enumerate tunnel-client processes.');
-  return result.stdout.trim().split(/\s+/).flatMap(value => macListeners(positiveInteger(value, 'PID')));
+  return macTunnelPids(result.stdout).flatMap(pid => macListeners(pid));
 }
 
 function discoverWindows(pid) {
@@ -121,15 +125,18 @@ function discoverCandidates() {
   return [...new Map(candidates.map(item => [`${item.pid}:${item.port}`, item])).values()];
 }
 
-async function inspectCandidates(candidates, expectedServer, verifyDesktopTools = false) {
-  return Promise.all(candidates.map(async item => ({ ...item, mcp: await checkMcp(item.port, expectedServer, undefined, false, verifyDesktopTools) })));
+async function inspectCandidates(candidates, expectedServer, verifyDesktopTools = false, expectedVersion) {
+  return Promise.all(candidates.map(async item => {
+    const [mcp, transport] = await Promise.all([checkMcp(item.port, expectedServer, undefined, false, verifyDesktopTools, expectedVersion), checkTransport(item.port)]);
+    return { ...item, mcp, transport };
+  }));
 }
 
-async function discover(expectedServer) {
+async function discover(expectedServer, expectedVersion) {
   const candidates = discoverCandidates();
   if (candidates.length === 1) return candidates[0];
   if (!candidates.length) throw new Error('No loopback tunnel listener found. Specify --port and optionally --pid.');
-  const inspected = await inspectCandidates(candidates, expectedServer);
+  const inspected = await inspectCandidates(candidates, expectedServer, false, expectedVersion);
   return selectTunnelCandidate(inspected, expectedServer);
 }
 
@@ -141,7 +148,7 @@ function defaultClient() {
   return fileURLToPath(new URL('./mac/tunnel-client', import.meta.url));
 }
 
-async function checkMcp(port, expectedServer, expectedTools, exactTools = false, verifyDesktopTools = false) {
+async function checkMcp(port, expectedServer, expectedTools, exactTools = false, verifyDesktopTools = false, expectedVersion) {
   try {
     const response = await fetch(`http://127.0.0.1:${port}/health/mcp`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
     if (!response.ok || !response.body) {
@@ -162,6 +169,8 @@ async function checkMcp(port, expectedServer, expectedTools, exactTools = false,
     const init = data.details?.initialize;
     const tools = data.details?.tools_list;
     const server = typeof init?.server_name === 'string' && init.server_name.trim() ? init.server_name : null;
+    const version = typeof init?.server_version === 'string' && init.server_version.trim() ? init.server_version : null;
+    const versionOk = expectedVersion === undefined ? null : version === expectedVersion;
     const count = tools?.ok === true && Array.isArray(tools.tool_names) && tools.tool_names.every(name => typeof name === 'string' && name.trim().length > 0) ? new Set(tools.tool_names).size : null;
     const initialized = server !== null && data.status === 'ok' && data.limited !== true && init?.ok === true && init.identity_complete === true && init.limited !== true && data.details?.child_state === 'running' && data.details?.evidence === 'same_child';
     const identityOk = initialized && (expectedServer === undefined || server === expectedServer);
@@ -172,17 +181,17 @@ async function checkMcp(port, expectedServer, expectedTools, exactTools = false,
     }
     const exactMatch = exactTools ? inventoryComplete && matchesToolInventory(tools.tool_names) : null;
     const toolsOk = expectedTools === undefined ? null : identityOk && inventoryComplete && count === expectedTools && exactMatch !== false;
-    const failure = !initialized ? 'mcp_not_initialized' : !identityOk ? 'unexpected_mcp_server' : toolsOk === false ? (!inventoryComplete ? 'tool_inventory_unverified' : count !== expectedTools ? 'unexpected_tool_count' : 'unexpected_tool_names') : null;
-    return { server, initialized, identity_ok: identityOk, tool_count: count, inventory_complete: inventoryComplete, exact_tool_names: exactMatch, tools_ok: toolsOk, failure, ok: identityOk && toolsOk !== false };
+    const failure = !initialized ? 'mcp_not_initialized' : !identityOk ? 'unexpected_mcp_server' : versionOk === false ? (version === null ? 'worker_version_unreported' : 'worker_version_mismatch') : toolsOk === false ? (!inventoryComplete ? 'tool_inventory_unverified' : count !== expectedTools ? 'unexpected_tool_count' : 'unexpected_tool_names') : null;
+    return { server, version, version_ok: versionOk, initialized, identity_ok: identityOk, tool_count: count, inventory_complete: inventoryComplete, exact_tool_names: exactMatch, tools_ok: toolsOk, failure, ok: identityOk && versionOk !== false && toolsOk !== false };
   } catch (error) {
-    return { server: null, initialized: false, identity_ok: false, tool_count: null, inventory_complete: false, exact_tool_names: exactTools ? false : null, tools_ok: expectedTools === undefined ? null : false, failure: 'mcp_health_unavailable', ok: false, error: error.message };
+    return { server: null, version: null, version_ok: expectedVersion === undefined ? null : false, initialized: false, identity_ok: false, tool_count: null, inventory_complete: false, exact_tool_names: exactTools ? false : null, tools_ok: expectedTools === undefined ? null : false, failure: 'mcp_health_unavailable', ok: false, error: error.message };
   }
 }
 
 async function main() {
   const { values } = parseArgs({ options });
   if (values.help) {
-    console.log('Usage: node deploy/check-tunnel-health.mjs [--client PATH] [--port PORT [--pid PID]] [--max-poll-age SECONDS] [--expected-server NAME] [--expected-tools COUNT] [--exact-tools] [--json]');
+    console.log('Usage: node deploy/check-tunnel-health.mjs [--client PATH] [--port PORT [--pid PID]] [--max-poll-age SECONDS] [--expected-server NAME] [--expected-tools COUNT] [--expected-version X.Y.Z] [--exact-tools] [--json]');
     console.log('       node deploy/check-tunnel-health.mjs --list [--json]');
     console.log('With no port, discover a unique tunnel-client loopback listener on macOS, Windows or Linux, optionally by expected MCP server name. No credentials are required.');
     return 0;
@@ -194,11 +203,13 @@ async function main() {
   if (exactTools && expectedServer !== 'desktop-commander') throw new Error('--exact-tools requires Desktop Commander.');
   if (expectedServer !== undefined && !expectedServer.trim()) throw new Error('Expected server must not be empty.');
   const expectedTools = values['expected-tools'] === undefined ? (exactTools ? expectedToolNames.length : undefined) : positiveInteger(values['expected-tools'], 'Expected tool count');
+  const expectedVersion = values['expected-version'] ?? (expectedServer === 'desktop-commander' || exactTools ? defaultWorkerVersion : undefined);
+  if (expectedVersion !== undefined && !/^\d+\.\d+\.\d+$/.test(expectedVersion)) throw new Error('Expected version must be X.Y.Z.');
   if (exactTools && expectedTools !== expectedToolNames.length) throw new Error('--exact-tools requires the expected Desktop Commander tool count.');
   if (values.list) {
-    if (values.port || values.pid || values.client || maxAge !== undefined || expectedServer !== undefined || expectedTools !== undefined) throw new Error('--list accepts only --json.');
+    if (values.port || values.pid || values.client || maxAge !== undefined || expectedServer !== undefined || expectedTools !== undefined || values['expected-version'] !== undefined) throw new Error('--list accepts only --json.');
     if (!['darwin', 'win32', 'linux'].includes(process.platform)) throw new Error('Listener discovery is supported on macOS, Windows and Linux.');
-    const candidates = await inspectCandidates(discoverCandidates(), undefined, true);
+    const candidates = await inspectCandidates(discoverCandidates(), undefined, true, defaultWorkerVersion);
     if (values.json) console.log(JSON.stringify(candidates, null, 2));
     else if (!candidates.length) console.log('No loopback tunnel listeners found.');
     else for (const item of candidates) console.log(`PID ${item.pid}, port ${item.port}, MCP ${item.mcp.server ?? 'unknown'}, initialized ${item.mcp.initialized ? 'yes' : 'no'}, tools ${item.mcp.inventory_complete ? item.mcp.tool_count : 'unverified'}`);
@@ -206,7 +217,7 @@ async function main() {
   }
   const client = values.client ?? defaultClient();
   if (!existsSync(client)) throw new Error('Official tunnel-client not found. Specify --client with its executable path.');
-  const { port, pid } = values.port ? { port: positiveInteger(values.port, 'Port', 65535), pid: values.pid ? positiveInteger(values.pid, 'PID') : undefined } : await discover(expectedServer);
+  const { port, pid } = values.port ? { port: positiveInteger(values.port, 'Port', 65535), pid: values.pid ? positiveInteger(values.pid, 'PID') : undefined } : await discover(expectedServer, expectedVersion);
   const ownershipVerified = verifyOwnership(pid, port);
   const args = ['health', '--port', String(port), '--require-control-plane-poll', '--json'];
   if (pid) args.push('--pid', String(pid));
@@ -217,7 +228,7 @@ async function main() {
     report = JSON.parse(result.stdout);
     if (!report || typeof report !== 'object' || Array.isArray(report)) throw new Error('Invalid report');
   } catch { throw new Error(`Health probe returned no valid JSON object (exit ${result.status}).`); }
-  const mcp = expectedServer === undefined && expectedTools === undefined ? null : await checkMcp(port, expectedServer, expectedTools, exactTools);
+  const mcp = expectedServer === undefined && expectedTools === undefined && expectedVersion === undefined ? null : await checkMcp(port, expectedServer, expectedTools, exactTools, false, expectedVersion);
   if (ownershipVerified) verifyOwnership(pid, port);
   const lastPoll = report.control_plane_poll?.value;
   const age = typeof lastPoll === 'number' && Number.isFinite(lastPoll) && lastPoll > 0 ? Math.floor(Date.now() / 1000 - lastPoll) : null;
@@ -242,6 +253,7 @@ async function main() {
     if (maxAge !== undefined) console.log(`Poll freshness (<= ${maxAge}s): ${fresh ? 'PASS' : 'FAIL'}`);
     if (mcp) {
       console.log(`MCP identity: ${mcp.identity_ok ? 'PASS' : 'FAIL'} (${mcp.server ?? 'unknown'})`);
+      if (mcp.version !== null) console.log(`Worker version: ${mcp.version}${mcp.version_ok === false ? ` (expected ${expectedVersion})` : mcp.version_ok === true ? ' (match)' : ''}`);
       if (expectedTools !== undefined) console.log(`MCP tool inventory: ${mcp.tools_ok ? 'PASS' : 'FAIL'} (${mcp.tool_count ?? 'unknown'}/${expectedTools})`);
     }
     console.log(`Result: ${healthy ? 'OK' : 'FAIL'}`);

@@ -15,7 +15,7 @@ import assert from 'assert';
 import os from 'os';
 import { DEFAULT_REQUEST_TIMEOUT_MSEC } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import { configManager } from '../dist/config-manager.js';
-import { MAX_PROCESS_WAIT_MS } from '../dist/config.js';
+import { MAX_PROCESS_WAIT_MS, MANAGED_TRANSPORT } from '../dist/config.js';
 import { getProcessWaitLimit } from '../dist/terminal-manager.js';
 import { getConfig, setConfigValue } from '../dist/tools/config.js';
 import { validatePath } from '../dist/tools/filesystem.js';
@@ -40,7 +40,7 @@ async function testCeilingUnderClientTimeout() {
 
 async function testFixedCeiling() {
   console.log('\n--- Test 1: the wait ceiling is the fixed constant ---');
-  assert.strictEqual(MAX_PROCESS_WAIT_MS, 50000);
+  assert.strictEqual(MAX_PROCESS_WAIT_MS, MANAGED_TRANSPORT ? 15000 : 50000);
   assert.deepStrictEqual(getProcessWaitLimit(MAX_PROCESS_WAIT_MS * 5),
     { waitMs: MAX_PROCESS_WAIT_MS, capMs: MAX_PROCESS_WAIT_MS, capped: true });
   assert.deepStrictEqual(getProcessWaitLimit(1000),

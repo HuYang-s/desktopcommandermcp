@@ -1,6 +1,6 @@
 import { spawn } from 'child_process';
 import { TerminalSession, CommandExecutionResult, ActiveSession, TimingInfo, OutputEvent } from './types.js';
-import { DEFAULT_COMMAND_TIMEOUT, MAX_PROCESS_WAIT_MS } from './config.js';
+import { DEFAULT_COMMAND_TIMEOUT, MAX_PROCESS_WAIT_MS, MANAGED_TRANSPORT, MANAGED_TEXT_PAGE_CHARS } from './config.js';
 import { configManager, type ServerConfig } from './config-manager.js';
 import {capture} from "./utils/capture.js";
 import { analyzeProcessState, STATE_DETECTION_TAIL_CHARS, type ProcessState } from './utils/process-detection.js';
@@ -83,6 +83,8 @@ export function getProcessWaitLimit(timeoutMs: number, capMs: number = MAX_PROCE
 export interface ProcessStartResult extends CommandExecutionResult {
   processState: ProcessState;  // State of the process when the wait ended (see getProcessState)
   waitCappedAtMs?: number;     // Set when the wait stopped at the wait ceiling before timeout_ms; the process keeps running
+  cancelled?: boolean;        // The MCP request was cancelled while the initial process wait was active
+  terminationConfirmed?: boolean; // True only when the process tree was confirmed terminated
 }
 
 /**
@@ -102,7 +104,7 @@ export const MAX_ACTIVE_SESSIONS = 32;
 export const MAX_ACTIVE_OUTPUT_CHARS = 32 * 1024 * 1024;
 export const MAX_ACTIVE_OUTPUT_LINES = 400_000;
 const MAX_TIMING_EVENTS = 4096;
-const MAX_LINE_CHARS = 1024 * 1024;                  // force-split longer lines so eviction can work
+const MAX_LINE_CHARS = MANAGED_TRANSPORT ? 32 * 1024 : 1024 * 1024;                  // force-split longer lines so eviction can work
 const MAX_WAIT_OUTPUT_CHARS = 2 * 1024 * 1024;       // start_process wait buffer (the initial output it returns)
 
 // Result type for paginated output reading
@@ -152,13 +154,15 @@ export class TerminalManager {
     }
   }
   
-  async executeCommand(command: string, timeoutMs: number = DEFAULT_COMMAND_TIMEOUT, shell?: string, collectTiming: boolean = false, maxWaitMs: number = MAX_PROCESS_WAIT_MS): Promise<ProcessStartResult> {
+  async executeCommand(command: string, timeoutMs: number = DEFAULT_COMMAND_TIMEOUT, shell?: string, collectTiming: boolean = false, maxWaitMs: number = MAX_PROCESS_WAIT_MS, signal?: AbortSignal): Promise<ProcessStartResult> {
+    signal?.throwIfAborted();
     let config: ServerConfig = {};
     try {
       config = await configManager.getConfig();
     } catch (error) {
       // If there's an error getting the config, fall back to the default shell
     }
+    signal?.throwIfAborted();
     if (this.shuttingDown) throw new Error('Terminal manager is shutting down');
     if (this.sessions.size >= MAX_ACTIVE_SESSIONS) throw new Error('Active terminal session limit reached; close a session before starting another');
     // Get the shell from config if not specified
@@ -263,6 +267,8 @@ export class TerminalManager {
       let resolved = false;
       let periodicCheck: NodeJS.Timeout | null = null;
       let waitTimer: NodeJS.Timeout | null = null;
+      let abortListener: (() => void) | null = null;
+      let cancellationRequested = false;
 
       // Whether the process waits for input, judged as the periodic check does:
       // from the end of each output stream, not from the chunk that just came
@@ -274,6 +280,7 @@ export class TerminalManager {
         resolved = true;
         if (periodicCheck) clearInterval(periodicCheck);
         if (waitTimer) clearTimeout(waitTimer);
+        if (signal && abortListener) signal.removeEventListener('abort', abortListener);
 
         // The state the wait ended in, from the session: finished if the
         // process exited, else judged from its output. A process error after
@@ -321,6 +328,28 @@ export class TerminalManager {
       // land on the next tick) is replayed rather than dropped.
       if (pendingProcessError) {
         forwardProcessError(pendingProcessError);
+      }
+
+      if (signal) {
+        abortListener = () => {
+          if (resolved) return;
+          cancellationRequested = true;
+          exitReason = 'cancelled';
+          void this.forceTerminate(childProcess.pid!).then((outcome) => {
+            const terminated = outcome === 'terminated' || childProcess.exitCode !== null || childProcess.signalCode !== null;
+            resolveOnce({
+              pid: childProcess.pid!,
+              output: output + (terminated
+                ? '\nProcess tree terminated because the MCP request was cancelled.'
+                : '\nCancellation was requested, but process-tree termination could not be confirmed; use force_terminate to retry.'),
+              isBlocked: false,
+              cancelled: true,
+              terminationConfirmed: terminated,
+            });
+          });
+        };
+        signal.addEventListener('abort', abortListener, { once: true });
+        if (signal.aborted) abortListener();
       }
 
       childProcess.stdout.on('data', (data: any) => {
@@ -435,7 +464,8 @@ export class TerminalManager {
         resolveOnce({
           pid: childProcess.pid!,
           output,
-          isBlocked: false
+          isBlocked: false,
+          ...(cancellationRequested ? { cancelled: true, terminationConfirmed: true } : {}),
         });
       });
     });
@@ -526,40 +556,19 @@ export class TerminalManager {
   private appendToLineBuffer(session: TerminalSession, text: string): void {
     if (!text) return;
 
-    // Split text into lines, keeping track of whether text ends with newline
-    const lines = text.split('\n');
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const isLastFragment = i === lines.length - 1;
-      const endsWithNewline = text.endsWith('\n');
-
-      if (session.outputLines.length === 0) {
-        // First line ever
-        session.outputLines.push(line);
-      } else if (i === 0) {
-        // First fragment - append to last line (might be partial)
-        session.outputLines[session.outputLines.length - 1] += line;
-      } else {
-        // Subsequent lines - add as new lines
-        session.outputLines.push(line);
+    const fragments = text.split('\n');
+    for (let i = 0; i < fragments.length; i++) {
+      if (session.outputLines.length === 0 || i > 0) session.outputLines.push(fragments[i]);
+      else session.outputLines[session.outputLines.length - 1] += fragments[i];
+      while (session.outputLines.at(-1)!.length > MAX_LINE_CHARS) {
+        const overlong = session.outputLines.pop()!;
+        let cut = MAX_LINE_CHARS;
+        if (/[\uD800-\uDBFF]$/.test(overlong.slice(0, cut))) cut--;
+        session.outputLines.push(overlong.slice(0, cut), overlong.slice(cut));
+        session.bufferedChars++;
       }
     }
-    // Appended text contributes exactly its length to the joined buffer
-    // (its newlines become the join separators).
     session.bufferedChars += text.length;
-
-    // A process printing without newlines grows a single line forever, which
-    // eviction can't bound — force-split so no line exceeds MAX_LINE_CHARS.
-    // Each inserted break adds one separator to the joined length.
-    let lastIndex = session.outputLines.length - 1;
-    while (session.outputLines[lastIndex].length > MAX_LINE_CHARS) {
-      const overlong = session.outputLines[lastIndex];
-      session.outputLines[lastIndex] = overlong.slice(0, MAX_LINE_CHARS);
-      session.outputLines.push(overlong.slice(MAX_LINE_CHARS));
-      session.bufferedChars += 1;
-      lastIndex++;
-    }
 
     // Enforce the per-session cap by evicting the oldest lines. Keeps the
     // buffer far below V8's max string length so concatenation and join()
@@ -669,13 +678,25 @@ export class TerminalManager {
     let startIndex: number;
     let linesToRead: string[];
     let readableEnd = totalLines;
+    const page = (start: number, end: number): string[] => {
+      if (!MANAGED_TRANSPORT) return lines.slice(start, end);
+      const result: string[] = [];
+      let chars = 0;
+      for (let i = start; i < end; i++) {
+        const cost = lines[i].length + 1;
+        if (result.length && chars + cost > MANAGED_TEXT_PAGE_CHARS) break;
+        result.push(lines[i]);
+        chars += cost;
+      }
+      return result;
+    };
 
     if (offset < 0) {
       // Negative offset = start position from end, then read 'length' lines forward
       // e.g., offset=-50, length=10 means: start 50 lines from end, read 10 lines
       const fromEnd = Math.abs(offset);
       startIndex = Math.max(0, totalLines - fromEnd);
-      linesToRead = lines.slice(startIndex, Math.min(startIndex + length, totalLines));
+      linesToRead = page(startIndex, Math.min(startIndex + length, totalLines));
       // Don't update lastReadIndex for tail reads
     } else if (offset === 0) {
       // offset=0 means "from where I last read" (like getNewOutput).
@@ -687,7 +708,7 @@ export class TerminalManager {
       const openLineIndex = Math.max(lines.length - 1, 0);
       readableEnd = TerminalManager.openLineHasNewText(session) ? lines.length : openLineIndex;
       startIndex = session.lastReadIndex;
-      linesToRead = lines.slice(startIndex, Math.min(startIndex + length, readableEnd));
+      linesToRead = page(startIndex, Math.min(startIndex + length, readableEnd));
       const readTo = startIndex + linesToRead.length;
       if (readTo === lines.length) {
         session.lastReadOpenLine = lines[lines.length - 1];
@@ -696,7 +717,7 @@ export class TerminalManager {
     } else {
       // Positive offset = absolute position
       startIndex = offset;
-      linesToRead = lines.slice(startIndex, Math.min(startIndex + length, totalLines));
+      linesToRead = page(startIndex, Math.min(startIndex + length, totalLines));
       // Don't update lastReadIndex for absolute position reads
     }
 

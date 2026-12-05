@@ -2,6 +2,8 @@
 
 This service is separate from the existing OpenAI tunnel and local stdio worker. It uses the existing MCP SDK for Streamable HTTP and OAuth server handlers, with a single-user authorization provider, restricted workspace tools, and a loopback-only public HTTP listener. An optional separate private Tailscale listener receives signed device telemetry. Do not expose the unrestricted local Desktop Commander worker.
 
+This OAuth Gateway is a restricted, independently authorized route for web connectors; it is not a fallback for the OpenAI Secure MCP Tunnel and does not expose the full Worker. See [remote-architecture.md](../../docs/remote-architecture.md) for route priority, MQTT's observation-only role, and end-to-end acceptance requirements.
+
 ## Deployment checklist
 
 1. Choose a dedicated **non-sensitive** workspace with no untrusted concurrent writers (start with a demo directory containing only a text fixture). Keep the private state directory outside both the workspace and repository, owned by the running account. On macOS set permission 0700; on Windows restrict ACLs to the owner and SYSTEM.
@@ -97,6 +99,12 @@ The local task panel creates performance_sample or system_inventory proposals wi
 For request_device_managed_task, the report path is optional. Omitting it (or supplying null or an empty string) creates a unique relative .txt report filename. For request_device_desktop_action, omit path for opening the workspace or Calculator; null and empty strings are treated as omitted, and "." is accepted only for opening the configured workspace. Screen capture still requires a new relative .png path and extended permission. Unknown parameters, arbitrary paths and unlisted tasks remain rejected. The gateway returns fixed diagnostic error codes for these two proposal tools and logs only the classification, not submitted values or file contents. The live smoke test exercises omitted report paths and "." for workspace opening, then cancels its synthetic proposals. Existing OAuth grants are unchanged.
 
 ## Owner preauthorization: no per-operation confirmation
+
+For unattended system inventory and performance sampling, the device owner can select a diagnostics-only policy (version 3). Open the local control center, enter the registered OAuth client ID under **预授权直接执行**, and choose **授权系统清单和性能采样 24 小时**. The same setting is available from the local CLI. In the existing device deployment environment, with `DC_SHARED_WORKSPACE` and `DC_APPROVAL_DIR` set, run locally:
+
+    node deploy/multi-client/device-workspace.mjs authorize-diagnostics <registered-client-id>
+
+Use the OAuth client ID from the local registration audit. The command creates a 24-hour policy for that single client and fails if a policy file already exists. The managed device feature and the client's managed grant must be enabled. Only `system_inventory` and `performance_sample` are preauthorized. Other proposals keep their existing approval flow. Diagnostics run as the service account. The local control center shows the two tasks and their expiry and can disable the policy. An older agent ignores version 3.
 
 The device owner may configure a private direct-policy.json in each device's approval state directory (outside the workspace), containing version, actorHashes (SHA256 of explicitly selected OAuth client IDs) and expiresAt (milliseconds, at most seven days ahead). Version 1 permits fixed managed tasks, fixed app launches, new text files, directories, non-overwriting text/binary copies and fixed reports. Version 2 additionally permits SHA256-checked replacement of supported shared text files and primary screen capture into a new shared PNG. Only those existing operations are covered; no arbitrary shell, software installation, arbitrary file paths or unrestricted GUI control is added. OAuth authentication and existing per-grant capabilities still apply. A Gemini account login alone does not authenticate requests to this gateway.
 

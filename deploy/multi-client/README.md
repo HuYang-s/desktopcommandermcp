@@ -2,6 +2,14 @@
 
 ChatGPT continues to use the existing OpenAI tunnel. Other local MCP clients can connect directly to the same compiled worker via stdio. No OpenAI key is required for direct local MCP. The worker runs with the logged-in OS user's permissions; keep tool confirmation enabled and trust only clients you authorize.
 
+## Transport roles and priority
+
+The supported route ownership is documented in [remote-architecture.md](../../docs/remote-architecture.md). In short: **ChatGPT remote calls use the OpenAI Secure MCP Tunnel; local CLI/Desktop clients use STDIO; Claude/Gemini Web use the restricted OAuth Gateway.** These routes have different scopes and are not automatic failovers for one another.
+
+The optional Supabase Realtime Remote Device channel is a separate compatibility path. MQTT is observation/shadow notification only: `RemoteChannel.onMqttDoorbell` intentionally does not dispatch tool calls. Tailscale provides private network reachability, not MCP execution authority. Never describe MQTT or Supabase as a transparent backup for a failed Secure MCP Tunnel.
+
+A healthy process or fresh control-plane poll is not proof of remote MCP execution. Before declaring remote acceptance, verify MCP identity, matching Worker version, complete exact tool inventory, and an actual cloud-side `tools/call` through the configured tunnel.
+
 ## Direct local connection (full existing tool inventory)
 
 Build the project first: npm ci && npm run build. From the project root:

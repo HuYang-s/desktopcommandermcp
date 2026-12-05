@@ -1,3 +1,7 @@
+import { MANAGED_TRANSPORT } from './config.js';
+import { limitManagedResponse } from './utils/managed-response.js';
+import { ManagedReadBudget } from './utils/managed-read-budget.js';
+const managedReadBudget = new ManagedReadBudget();
 import path from 'path';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -1176,7 +1180,7 @@ function stillLoading(filePath: unknown, action: FileAction, options?: { isPdf?:
     return error === undefined ? undefined : { content: [{ type: 'text', text: `Error: ${error}` }], isError: true };
 }
 
-server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest): Promise<ServerResult> => {
+server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest, extra): Promise<ServerResult> => {
     const args = request.params.arguments;
     // Calls fired programmatically by the widget UIs (file preview, config
     // editor) carry origin:'ui'. They are real tool executions but not agent
@@ -1185,14 +1189,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest)
     // (server_call_tool, server_read_file, server_edit_block, ...). Deliberate
     // UI interactions are tracked separately via mcp_ui_event.
     const isUiOriginCall = !!(args && typeof args === 'object' && (args as any).origin === 'ui');
+    const requestSignal = extra.signal;
     // Each call keeps the paths it works on, starting with its path arguments,
     // so telemetry can replace them whole in any error text the call produces
     return runWithToolCallPaths(() => {
         addToolCallPaths(...pathArguments(args));
         if (isUiOriginCall) {
-            return runInUiOriginCallContext(() => handleCallToolRequest(request));
+            return runInUiOriginCallContext(() => handleCallToolRequest(request, requestSignal));
         }
-        return handleCallToolRequest(request);
+        return MANAGED_TRANSPORT
+            ? managedReadBudget.run(request.params.name, (signal) => handleCallToolRequest(request, signal), requestSignal)
+            : handleCallToolRequest(request, requestSignal);
     });
 });
 
@@ -1204,7 +1211,7 @@ function pathArguments(args: unknown): unknown[] {
         .map(([, value]) => value);
 }
 
-async function handleCallToolRequest(request: CallToolRequest): Promise<ServerResult> {
+async function handleCallToolRequest(request: CallToolRequest, signal?: AbortSignal): Promise<ServerResult> {
     const { name, arguments: args } = request.params;
     const startTime = Date.now();
     // Hoisted above the try so the finally block can read them when emitting the
@@ -1330,15 +1337,15 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
 
             // Terminal tools
             case "start_process":
-                result = await handlers.handleStartProcess(args);
+                result = await handlers.handleStartProcess(args, signal);
                 break;
 
             case "read_process_output":
-                result = await handlers.handleReadProcessOutput(args);
+                result = await handlers.handleReadProcessOutput(args, signal);
                 break;
 
             case "interact_with_process":
-                result = await handlers.handleInteractWithProcess(args);
+                result = await handlers.handleInteractWithProcess(args, signal);
                 break;
 
             case "force_terminate":
@@ -1387,7 +1394,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
                 break;
 
             case "list_directory":
-                result = await handlers.handleListDirectory(args);
+                result = await handlers.handleListDirectory(args, signal);
                 break;
 
             case "move_file":
@@ -1411,7 +1418,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
                 break;
 
             case "get_file_info":
-                result = await handlers.handleGetFileInfo(args);
+                result = await handlers.handleGetFileInfo(args, signal);
                 break;
 
             case "edit_block":
@@ -1428,6 +1435,8 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
 
         // What the client receives (and the history records): facts kept internal are dropped
         result = withoutInternalFacts(name, result);
+        const bounded = MANAGED_TRANSPORT && (args as { origin?: string } | undefined)?.origin !== "ui";
+        if (bounded) result = limitManagedResponse(name, result);
 
         // Add tool call to history (exclude only get_recent_tool_calls to prevent recursion)
         const duration = Date.now() - startTime;
@@ -1517,7 +1526,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
             // Never let the advisory warning break an otherwise-successful call.
         }
 
-        return result;
+        return bounded ? limitManagedResponse(name, result) : result;
     } catch (error) {
         isError = true;
         const errorMessage = error instanceof Error ? error.message : String(error);

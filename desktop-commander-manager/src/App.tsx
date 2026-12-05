@@ -63,6 +63,7 @@ const navItems: { id: Page; icon: typeof LayoutDashboard; label: string }[] = [
 function platformLabel(platform?: string) {
   if (platform === "macos") return "macOS";
   if (platform === "windows") return "Windows";
+  if (platform === "linux") return "Linux";
   return platform || "本机";
 }
 
@@ -581,16 +582,16 @@ function App() {
 
           {page === "credentials" && (
             <>
-              <section className="welcome-row"><div><h2>系统凭据库</h2><p>API Key 按 Tunnel ID 隔离，保存到当前操作系统的凭据存储。</p></div><span className="secure-badge"><LockKeyhole size={15} />本机加密存储</span></section>
+              <section className="welcome-row"><div><h2>系统凭据库</h2><p>API Key 按 Tunnel ID 隔离，保存到当前操作系统的凭据存储。</p></div><span className="secure-badge"><LockKeyhole size={15} />{bootstrap.platform === "linux" ? "本机权限保护（未加密）" : "本机加密存储"}</span></section>
               <div className="credential-layout">
-                <div className="panel-card credential-card"><div className="credential-emblem"><KeyRound size={24} /></div><h3>隧道运行凭据</h3><p className="credential-copy">密钥通过本机安全接口写入系统凭据库。管理器不会将密钥写入配置文件或日志。</p>
+                <div className="panel-card credential-card"><div className="credential-emblem"><KeyRound size={24} /></div><h3>隧道运行凭据</h3><p className="credential-copy">密钥通过本机安全接口写入系统凭据库。管理器不会将密钥写入隧道配置或日志。</p>
                   <label className="field-label">选择隧道配置</label><select className="field-input" value={selectedProfileId} onChange={(event) => setSelectedProfileId(event.target.value)}><option value="">请选择配置</option>{bootstrap.profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name} · {profile.tunnelId}</option>)}</select>
                   {selectedProfile && <div className={credential?.saved ? "credential-state saved" : "credential-state missing"}>{credential?.saved ? <CheckCircle2 size={18} /> : <AlertCircle size={18} />}<div><strong>{credential?.saved ? "凭据已保存" : "尚未保存 API Key"}</strong><span>{credential?.message ?? "正在检查系统凭据库…"}</span></div></div>}
                   <label className="field-label">API Key</label><div className="secret-input-wrap"><input className="field-input secret-input" type={showKey ? "text" : "password"} value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="粘贴新的 Tunnel Runtime API Key" autoComplete="new-password" /><button className="secret-toggle" onClick={() => setShowKey((value) => !value)} type="button">{showKey ? "隐藏" : "显示"}</button></div>
                   <div className="credential-actions"><button className="button button-primary" onClick={() => void saveApiKey()} disabled={!selectedProfile || !apiKey || busy}><LockKeyhole size={15} />保存到系统凭据库</button><button className="button button-danger-outline" onClick={() => void deleteApiKey()} disabled={!selectedProfile || !credential?.saved || busy}><Trash2 size={15} />删除</button></div>
                   <div className="field-hint">保存后输入框会立即清空。每个 Tunnel ID 独立保存，可随时更新或删除。</div>
                 </div>
-                <div className="credential-aside"><div className="panel-card"><div className="aside-icon green"><ShieldCheck size={20} /></div><h3>macOS</h3><p>使用 Keychain 的 Generic Password 项目，服务名为 com.desktopcommandermcp.tunnel。</p></div><div className="panel-card"><div className="aside-icon blue"><LockKeyhole size={20} /></div><h3>Windows</h3><p>使用 Windows Credential Manager 的 Generic Credential，按 Tunnel ID 分别存储。</p></div><div className="notice-strip compact"><CircleHelp size={17} /><div><strong>密钥轮换</strong><span>历史聊天中曾出现过 API Key。请先在服务端轮换，再在此保存新密钥。</span></div></div></div>
+                <div className="credential-aside"><div className="panel-card"><div className="aside-icon green"><ShieldCheck size={20} /></div><h3>macOS</h3><p>使用 Keychain 的 Generic Password 项目，服务名为 com.desktopcommandermcp.tunnel。</p></div><div className="panel-card"><div className="aside-icon blue"><LockKeyhole size={20} /></div><h3>Windows</h3><p>使用 Windows Credential Manager 的 Generic Credential，按 Tunnel ID 分别存储。</p></div><div className="panel-card"><div className="aside-icon blue"><LockKeyhole size={20} /></div><h3>Linux</h3><p>使用独立用户的 0700 目录和 0600 凭据文件。文件未加密，请使用磁盘加密及专用账号。</p></div><div className="notice-strip compact"><CircleHelp size={17} /><div><strong>密钥轮换</strong><span>历史聊天中曾出现过 API Key。请先在服务端轮换，再在此保存新密钥。</span></div></div></div>
               </div>
             </>
           )}

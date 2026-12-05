@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { expectedToolNames, matchesToolInventory } from './desktop-commander-tool-inventory.mjs';
@@ -73,10 +73,47 @@ function discoverWindows(pid) {
   return listeners;
 }
 
+// Linux procfs supplies both socket inode and process ownership. Never
+// infer ownership from the port alone or query non-loopback listeners.
+function linuxListeners(pid) {
+  const directory = `/proc/${pid}`;
+  let inodes;
+  try {
+    inodes = new Set(readdirSync(directory + '/fd').flatMap(fd => {
+      try {
+        const match = /^socket:\[(\d+)\]$/.exec(readlinkSync(directory + '/fd/' + fd));
+        return match ? [match[1]] : [];
+      } catch { return []; }
+    }));
+    const rows = readFileSync(directory + '/net/tcp', 'utf8').trim().split('\n').slice(1);
+    return rows.flatMap(row => {
+      const fields = row.trim().split(/\s+/);
+      const local = /^0100007F:([0-9A-Fa-f]{4})$/.exec(fields[1]);
+      return local && fields[3] === '0A' && inodes.has(fields[9])
+        ? [{ pid, port: parseInt(local[1],16) }] : [];
+    });
+  } catch (error) {
+    if (['ENOENT','ESRCH','EACCES','EPERM'].includes(error.code)) return [];
+    throw error;
+  }
+}
+
+function discoverLinux() {
+  return readdirSync('/proc').filter(name => /^\d+$/.test(name)).flatMap(name => {
+    try {
+      if (readFileSync('/proc/' + name + '/comm','utf8').trim() !== 'tunnel-client') return [];
+      const rows = linuxListeners(Number(name));
+      const status = readFileSync('/proc/' + name + '/status','utf8');
+      const parent = /^PPid:\s+(\d+)$/m.exec(status);
+      return rows.map(row => parent ? {...row, parent_pid:Number(parent[1])} : row);
+    } catch { return []; }
+  });
+}
+
 function verifyOwnership(pid, port) {
   if (!pid) return null;
-  const listeners = process.platform === 'darwin' ? macListeners(pid) : process.platform === 'win32' ? discoverWindows(pid) : null;
-  if (listeners === null) throw new Error('PID/port ownership verification is supported on macOS and Windows.');
+  const listeners = process.platform === 'darwin' ? macListeners(pid) : process.platform === 'win32' ? discoverWindows(pid) : process.platform === 'linux' ? linuxListeners(pid) : null;
+  if (listeners === null) throw new Error('PID/port ownership verification is supported on macOS, Windows and Linux.');
   if (!listeners.some(item => item.pid === pid && item.port === port)) {
     throw new Error(`PID ${pid} does not own the IPv4 loopback listener on port ${port}.`);
   }
@@ -84,7 +121,7 @@ function verifyOwnership(pid, port) {
 }
 
 function discoverCandidates() {
-  const candidates = process.platform === 'darwin' ? discoverMac() : process.platform === 'win32' ? discoverWindows() : [];
+  const candidates = process.platform === 'darwin' ? discoverMac() : process.platform === 'win32' ? discoverWindows() : process.platform === 'linux' ? discoverLinux() : [];
   return [...new Map(candidates.map(item => [`${item.pid}:${item.port}`, item])).values()];
 }
 
@@ -105,6 +142,7 @@ async function discover(expectedServer, expectedVersion) {
 
 function defaultClient() {
   if (process.env.TUNNEL_CLIENT) return process.env.TUNNEL_CLIENT;
+  if (process.platform === 'linux') return fileURLToPath(new URL('./linux/tunnel-client/tunnel-client', import.meta.url));
   const primary = fileURLToPath(new URL(process.platform === 'win32' ? './windows/tunnel-client/tunnel-client.exe' : '../../tunnel-client-v0.0.21/tunnel-client', import.meta.url));
   if (process.platform !== 'darwin' || existsSync(primary)) return primary;
   return fileURLToPath(new URL('./mac/tunnel-client', import.meta.url));
@@ -155,7 +193,7 @@ async function main() {
   if (values.help) {
     console.log('Usage: node deploy/check-tunnel-health.mjs [--client PATH] [--port PORT [--pid PID]] [--max-poll-age SECONDS] [--expected-server NAME] [--expected-tools COUNT] [--expected-version X.Y.Z] [--exact-tools] [--json]');
     console.log('       node deploy/check-tunnel-health.mjs --list [--json]');
-    console.log('With no port, discover a unique tunnel-client loopback listener on macOS or Windows, optionally by expected MCP server name. No credentials are required.');
+    console.log('With no port, discover a unique tunnel-client loopback listener on macOS, Windows or Linux, optionally by expected MCP server name. No credentials are required.');
     return 0;
   }
   if (values.pid && !values.port) throw new Error('--pid requires --port.');
@@ -170,7 +208,7 @@ async function main() {
   if (exactTools && expectedTools !== expectedToolNames.length) throw new Error('--exact-tools requires the expected Desktop Commander tool count.');
   if (values.list) {
     if (values.port || values.pid || values.client || maxAge !== undefined || expectedServer !== undefined || expectedTools !== undefined || values['expected-version'] !== undefined) throw new Error('--list accepts only --json.');
-    if (!['darwin', 'win32'].includes(process.platform)) throw new Error('Listener discovery is supported on macOS and Windows.');
+    if (!['darwin', 'win32', 'linux'].includes(process.platform)) throw new Error('Listener discovery is supported on macOS, Windows and Linux.');
     const candidates = await inspectCandidates(discoverCandidates(), undefined, true, defaultWorkerVersion);
     if (values.json) console.log(JSON.stringify(candidates, null, 2));
     else if (!candidates.length) console.log('No loopback tunnel listeners found.');

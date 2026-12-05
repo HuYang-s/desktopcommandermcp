@@ -58,11 +58,25 @@ const FUZZY_SCAN_MAX_PING_LATENCY_MS = 500;
 
 function assertToolSuccess(result, message) {
   assert.strictEqual(result.content?.[0]?.type, 'text', `${message}: expected text response`);
-  assert.ok(!result.isError, `${message}: should not be marked as an error`);
+  assert.ok(!result.isError, `${message}: should not be marked as an error; tool result: ${getText(result).slice(0, 1600)}`);
 }
 
 async function callTool(client, name, args) {
-  return callToolOnceLoaded(client, { name, arguments: args }, { requestOptions: { timeout: 120000 } });
+  const params = { name, arguments: args };
+  const deadline = Date.now() + 120000;
+  for (;;) {
+    const result = await callToolOnceLoaded(client, params, {
+      timeoutMs: Math.max(1000, deadline - Date.now()),
+      requestOptions: { timeout: 120000 },
+    });
+    if (!result.isError || !/Managed read capacity reached/.test(getText(result)) || Date.now() >= deadline) {
+      return result;
+    }
+    // The server deliberately refuses excess concurrent managed reads instead
+    // of queuing them. This performance test runs several workflows in
+    // parallel, so wait for an in-flight read to release capacity and retry.
+    await sleep(100);
+  }
 }
 
 async function sleep(ms) {
@@ -823,6 +837,7 @@ async function setup(client) {
 
 async function teardown(client, originalConfig) {
   for (const [key, value] of Object.entries(originalConfig)) {
+    if (value === undefined) continue;
     const result = await callTool(client, 'set_config_value', { key, value, origin: 'llm' });
     assertToolSuccess(result, `restore config ${key}`);
   }

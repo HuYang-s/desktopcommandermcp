@@ -34,8 +34,10 @@ import { performance } from 'perf_hooks';
 import { exitProcess } from '../../dist/utils/exit-process.js';
 
 process.env.DESKTOP_COMMANDER_DISABLE_TELEMETRY = 'true';
+process.env.DC_MANAGED_TRANSPORT = '1';
 
 const { terminalManager, MAX_BUFFERED_OUTPUT_CHARS } = await import('../../dist/terminal-manager.js');
+const { MANAGED_TEXT_PAGE_CHARS } = await import('../../dist/config.js');
 
 // Slack on top of the cap for one in-flight chunk and force-split separators.
 const BUFFER_CAP_CHARS = MAX_BUFFERED_OUTPUT_CHARS;
@@ -69,18 +71,18 @@ async function main() {
   const snapshot = terminalManager.captureOutputSnapshot(result.pid)
     ?? { totalChars: 0, lineCount: 0 };
 
-  // Watch the flood stream in, sampling event-loop lag. Poll completion via
-  // readOutputPaginated (covers active and completed sessions) instead of an
-  // 'exit' listener, which races if the process exits before it's attached.
+  // Watch the flood stream in, sampling event-loop lag. A child can emit
+  // `exit` before its stdout pipe has delivered the final buffered chunk, so
+  // `isComplete` alone is not enough: keep polling until the end marker is in
+  // the retained tail as well. This verifies the newest output survived the
+  // eviction path, not merely that the process exited.
   let maxStallMs = 0;
   const startedAt = performance.now();
   let exitCode = null;
   while (performance.now() - startedAt < FLOOD_DEADLINE_MS) {
     const tail = terminalManager.readOutputPaginated(result.pid, -1, 1);
-    if (tail?.isComplete) {
-      exitCode = tail.exitCode ?? 0;
-      break;
-    }
+    if (tail?.isComplete) exitCode = tail.exitCode ?? 0;
+    if (tail?.isComplete && tail.lines.join('\n').includes(END_MARKER)) break;
     const t = performance.now();
     await sleep(50);
     maxStallMs = Math.max(maxStallMs, performance.now() - t - 50);
@@ -111,6 +113,11 @@ async function main() {
     completedTail.lines.join('\n').includes(END_MARKER),
     'end marker should be readable in the retained tail'
   );
+const managedTailChars = completedTail.lines.reduce((total, line) => total + line.length + 1, 0);
+assert.ok(
+  managedTailChars <= MANAGED_TEXT_PAGE_CHARS,
+  `managed tail page ${managedTailChars} chars should fit within ${MANAGED_TEXT_PAGE_CHARS}`
+);
 
   // 4. Snapshot read across heavy eviction degrades gracefully (returns the
   //    retained tail) instead of throwing or returning garbage offsets.

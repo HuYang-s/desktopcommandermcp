@@ -3,11 +3,13 @@ import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { expectedToolNames } from '../deploy/desktop-commander-tool-inventory.mjs';
 import { selectTunnelCandidate, macTunnelPids } from '../deploy/tunnel-health-selection.mjs';
 assert.deepEqual(macTunnelPids(' 37246 /opt/tunnel-client\n 45578 /Users/test/Long Directory/tunnel-client\n 99 /bin/not-tunnel-client\n 100 /bin/tunnel-client-helper\n 45578 /another/tunnel-client\n 0 tunnel-client'), [37246, 45578]);
 
 const script = fileURLToPath(new URL('../deploy/check-tunnel-health.mjs', import.meta.url));
+const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const client = process.argv[2];
 if (!client) throw new Error('Pass the absolute path of the official tunnel-client.');
 const fixture = (pid, server, initialized = true) => ({ pid, port: 30000 + pid, mcp: { server, initialized } });
@@ -23,7 +25,7 @@ const now = Math.floor(Date.now() / 1000);
 let ready = true;
 let poll = now;
 let serverName = 'desktop-commander';
-let serverVersion = '0.3.4';
+let serverVersion = packageVersion;
 let toolNames = Array.from({ length: 25 }, (_, index) => `fixture_${index}`);
 let toolsComplete = true;
 let initialized = true;
@@ -66,7 +68,7 @@ async function verify(expectedCode, args, check) {
 const args = ['--port', port, '--max-poll-age', '120', '--json'];
 try {
   await verify(0, args, report => { assert.equal(report.diagnostic_ok, true); assert.equal(report.poll_fresh, true); assert.equal(report.listener_ownership_verified, null); });
-  if (['darwin', 'win32'].includes(process.platform)) {
+  if (['darwin', 'win32', 'linux'].includes(process.platform)) {
     await verify(0, [...args, '--pid', String(process.pid)], report => assert.equal(report.listener_ownership_verified, true));
     const mismatch = await run([...args, '--pid', String(process.ppid)]);
     assert.equal(mismatch.code, 1);
@@ -74,12 +76,12 @@ try {
     console.log('PASS listener ownership and mismatched PID rejection.');
   }
   const identityArgs = [...args, '--expected-server', 'desktop-commander', '--expected-tools', '25'];
-  await verify(0, identityArgs, report => { assert.equal(report.mcp_identity.tools_ok, true); assert.equal(report.mcp_identity.inventory_complete, true); assert.equal(report.mcp_identity.version, '0.3.4'); assert.equal(report.mcp_identity.version_ok, true); assert.deepEqual(report.failures, []); });
+  await verify(0, identityArgs, report => { assert.equal(report.mcp_identity.tools_ok, true); assert.equal(report.mcp_identity.inventory_complete, true); assert.equal(report.mcp_identity.version, packageVersion); assert.equal(report.mcp_identity.version_ok, true); assert.deepEqual(report.failures, []); });
   serverVersion = '0.3.3';
   await verify(2, identityArgs, report => { assert.equal(report.mcp_identity.version_ok, false); assert.deepEqual(report.failures, ['worker_version_mismatch']); });
   serverVersion = null;
   await verify(2, identityArgs, report => { assert.equal(report.mcp_identity.version, null); assert.deepEqual(report.failures, ['worker_version_unreported']); });
-  serverVersion = '0.3.4';
+  serverVersion = packageVersion;
   await verify(2, [...args, '--exact-tools'], report => assert.deepEqual(report.failures, ['unexpected_tool_names']));
   const originalToolNames = toolNames;
   toolNames = [...expectedToolNames].reverse();

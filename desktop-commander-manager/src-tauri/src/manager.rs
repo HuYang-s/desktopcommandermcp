@@ -497,7 +497,9 @@ fn client_for(profile: &Profile, settings: &Settings) -> Result<PathBuf, String>
     ];
     #[cfg(target_os = "windows")]
     let candidates = [root.join("deploy/windows/tunnel-client/tunnel-client.exe")];
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    let candidates = [root.join("deploy/linux/tunnel-client/tunnel-client")];
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     let candidates: [PathBuf; 0] = [];
     candidates
         .into_iter()
@@ -641,10 +643,22 @@ fn credential_command(app: &AppHandle, profile: &Profile, action: &str) -> Resul
             .arg(action);
         Ok(command)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        let (config, _) = app_dirs(app)?;
+        let settings = load_settings(&config)?;
+        let node = node_for(profile, &settings)?;
+        let script = root.join("deploy/linux/linux-tunnel.mjs");
+        if !script.is_file() { return Err("Linux 凭据管理脚本不存在".to_string()); }
+        let mut command = background_command(node);
+        command.arg(script).arg(action.to_ascii_lowercase()).arg(&profile.tunnel_id);
+        for name in ["CONTROL_PLANE_API_KEY","OPENAI_API_KEY","OPENAI_ADMIN_KEY","OPENAI_ACCESS_TOKEN","NODE_OPTIONS"] { command.env_remove(name); }
+        Ok(command)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = (app, profile, action, root);
-        Err("目前仅支持 macOS 和 Windows 凭据管理".to_string())
+        Err("不支持当前系统的凭据管理".to_string())
     }
 }
 
@@ -664,7 +678,7 @@ fn credential_status_inner(app: &AppHandle, profile: &Profile) -> Result<Credent
     Ok(CredentialStatus {
         saved,
         message: if saved {
-            "凭据已保存在系统凭据库".to_string()
+            if cfg!(target_os = "linux") { "凭据已保存在 Linux 用户专用权限文件（未加密）".to_string() } else { "凭据已保存在系统凭据库".to_string() }
         } else {
             "当前隧道尚未保存 API Key".to_string()
         },
@@ -1048,6 +1062,8 @@ pub fn delete_credential(app: AppHandle, state: State<'_, ManagerState>, profile
     let profile = find_profile(&app, &profile_id)?;
     #[cfg(target_os = "macos")]
     let action = "delete";
+    #[cfg(target_os = "linux")]
+    let action = "delete";
     #[cfg(target_os = "windows")]
     let action = "Delete";
     let mut command = credential_command(&app, &profile, action)?;
@@ -1093,6 +1109,8 @@ fn start_tunnel_inner(app: &AppHandle, state: &ManagerState, profile_id: &str) -
     let node = node_for(&profile, &settings)?;
     let script = if cfg!(target_os = "windows") {
         root.join("deploy/windows/start-windows-cloud-tunnel.ps1")
+    } else if cfg!(target_os = "linux") {
+        root.join("deploy/linux/linux-tunnel.mjs")
     } else {
         root.join("deploy/mac/start-mac-cloud-tunnel.command")
     };
@@ -1112,6 +1130,11 @@ fn start_tunnel_inner(app: &AppHandle, state: &ManagerState, profile_id: &str) -
             cmd.arg("-RunAsAdmin");
         }
         cmd.arg("-TunnelClient").arg(&client).arg("-NodePath").arg(&node);
+        cmd
+    } else if cfg!(target_os = "linux") {
+        let mut cmd = background_command(&node);
+        cmd.arg(&script).arg("start").arg(&profile.tunnel_id);
+        cmd.env("TUNNEL_CLIENT", &client).env_remove("NODE_OPTIONS");
         cmd
     } else {
         let profile_file = mac_profile_file(app, &profile, &settings)?;

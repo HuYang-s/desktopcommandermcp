@@ -2,7 +2,7 @@ import fs from 'fs/promises';
 import type { ChildProcess } from 'child_process';
 import { randomBytes } from 'crypto';
 import { channel } from 'diagnostics_channel';
-import { existsSync, readdirSync } from 'fs';
+import { accessSync, constants, existsSync, readdirSync, statSync } from 'fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'http';
 import { createRequire } from 'module';
 import { tmpdir, userInfo } from 'os';
@@ -335,12 +335,21 @@ function windowsChromePaths(): string[] {
  * Returns the executable path if found, undefined otherwise
  */
 export function findSystemChrome(): string | undefined {
-    // Headless deployments can provide a known browser path without installing it system-wide.
+    // Explicit operator-owned launch setting for headless deployments. On Linux,
+    // require an absolute regular executable file; never trust caller PDF options.
     const configuredPath = process.env.DC_CHROME_EXECUTABLE;
-    if (configuredPath && existsSync(configuredPath)) {
-        return configuredPath;
+    if (configuredPath) {
+        if (process.platform === 'linux') {
+            try {
+                if (isAbsolute(configuredPath) && statSync(configuredPath).isFile()) {
+                    accessSync(configuredPath, constants.X_OK);
+                    return configuredPath;
+                }
+            } catch { /* Fall back to the standard trusted system locations. */ }
+        } else if (existsSync(configuredPath)) {
+            return configuredPath;
+        }
     }
-
     const paths: string[] = process.platform === 'win32'
         ? windowsChromePaths()
         : process.platform === 'darwin'

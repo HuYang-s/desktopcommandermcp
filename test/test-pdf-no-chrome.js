@@ -35,7 +35,8 @@ const HIDE_CHROME = `
 
 /** Runs test/<file> with Chrome hidden; its skips stay out of the runner's list (this file's checks report them) */
 function runWithoutChrome(file) {
-  const { DC_TEST_SKIP_FILE, ...env } = process.env;
+  // The negative fixture must also hide an explicitly configured Linux browser.
+  const { DC_TEST_SKIP_FILE, DC_CHROME_EXECUTABLE, ...env } = process.env;
   const child = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(HIDE_CHROME)}`, path.join(TEST_DIR, file)], {
     cwd: path.dirname(TEST_DIR), env, encoding: 'utf8', timeout: 180_000,
   });

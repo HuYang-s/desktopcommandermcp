@@ -243,8 +243,8 @@ fn main() {
             }
             if let Err(error) = setup_tray(app.handle()) {
                 eprintln!("Tray initialization failed: {error}");
-                app.handle().exit(1);
-                return Ok(());
+                #[cfg(not(target_os = "linux"))]
+                { app.handle().exit(1); return Ok(()); }
             }
             manager::launch_supervisor(app.handle().clone());
             {
@@ -272,7 +272,7 @@ fn main() {
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
-                    if window.app_handle().tray_by_id(TRAY_ID).is_some() {
+                    if !cfg!(target_os = "linux") && window.app_handle().tray_by_id(TRAY_ID).is_some() {
                         api.prevent_close();
                         // Defer hide until the native close callback returns.
                         let app = window.app_handle().clone();

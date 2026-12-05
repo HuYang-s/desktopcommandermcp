@@ -90,3 +90,7 @@ test-results/
 /outputs/
 /windows-build-logs/
 /windows-release*/
+
+# Linux deployment downloads (not runtime credentials)
+/deploy/linux/tunnel-client/
+/deploy/linux/.tunnel-stage-*/

@@ -25,7 +25,7 @@ import {
   usageOf, withUncovered,
 } from './helpers/ci-review.js';
 import { ROOT } from './helpers/node-test-runner.js';
-import { runIfMain } from './helpers/run-if-main.js';
+import { isMainModule, runIfMain } from './helpers/run-if-main.js';
 import { createTempDir } from './helpers/test-env.js';
 import { blockUnder, jobLines, readWorkflow } from './helpers/workflow-file.js';
 
@@ -574,7 +574,9 @@ export default async function run() {
   console.log('✓ the workflow: the key\'s job reads with a read-only token and can\'t write; the writing job holds no secret');
 }
 
-test('an unknown review command prints usage and exits 2 without requiring a key', () => {
+// Imported by test-review-post-context.js for helpers. Register this test only
+// in its own file process so the runner cannot confuse another file's events.
+if (isMainModule(import.meta.url)) test('an unknown review command prints usage and exits 2 without requiring a key', () => {
   const done = spawnSync(process.execPath, [path.join(ROOT, 'test', 'ci-review.js'), 'unknown-command'], {
     encoding: 'utf8',
     env: { ...process.env, ANTHROPIC_API_KEY: '', GH_TOKEN: '', GITHUB_TOKEN: '' },

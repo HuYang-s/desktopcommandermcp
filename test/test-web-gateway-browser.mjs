@@ -41,7 +41,7 @@ try{
     await Promise.allSettled([page.waitForNavigation({timeout:8000}),page.click('button[type=submit]')]);
     for(let i=0;i<40&&!callbackUrl;i++)await new Promise(r=>setTimeout(r,100));
     assert.equal(observedOrigin,origin,'browser must send same-origin consent header');
-    assert.equal(consentStatus,303);
+    assert.equal(consentStatus,name==='Gemini'?200:303);
     assert(callbackUrl,'browser must navigate to the validated callback');
     assert.equal(callbackUrl.searchParams.get('state'),'browser-fixture');
     const tokenRes=await fetch(origin+'/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:client.client_id,client_secret:client.client_secret,grant_type:'authorization_code',code:callbackUrl.searchParams.get('code'),code_verifier:verifier,redirect_uri:callback,resource})});

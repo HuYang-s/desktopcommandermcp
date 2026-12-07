@@ -53,8 +53,20 @@ try {
    assert.equal((await form('/consent',{ticket,pairing},{Origin:'https://evil.example'})).status,403);
    assert.equal((await form('/consent',{ticket,pairing},{Origin:'null'})).status,403);
    assert.equal((await form('/consent',{ticket,pairing:'wrong'},{Origin:origin})).status,403);
-   r=await form('/consent',{ticket,pairing},{Origin:origin});assert.equal(r.status,303);
-   const callback=new URL(r.headers.get('location'));assert.equal(callback.origin+callback.pathname,redirect);assert.equal(callback.searchParams.get('state'),'fixture-state');
+   r=await form('/consent',{ticket,pairing},{Origin:origin});
+   let callback;
+   if(name==='Gemini'){
+     assert.equal(r.status,200);
+     assert.equal(r.headers.get('referrer-policy'),'no-referrer');
+     const relay=await r.text();
+     const href=relay.match(/http-equiv="refresh" content="0;url=([^"]+)"/)?.[1]?.replaceAll('&amp;','&');
+     assert(href,'Gemini consent must return HTML meta-refresh relay');
+     callback=new URL(href);
+   }else{
+     assert.equal(r.status,303);
+     callback=new URL(r.headers.get('location'));
+   }
+   assert.equal(callback.origin+callback.pathname,redirect);assert.equal(callback.searchParams.get('state'),'fixture-state');
    const code=callback.searchParams.get('code');
    const base={grant_type:'authorization_code',code,redirect_uri:redirect,resource};
    assert.equal((await exchange(c,{...base,code_verifier:'wrong'})).status,400);

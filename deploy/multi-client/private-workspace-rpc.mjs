@@ -86,9 +86,9 @@ export async function callPrivateWorkspace({url,key,actor,operation,args,test=fa
  const nonce=randomBytes(24).toString('base64url');
  const data=Buffer.from(JSON.stringify({nonce,timestamp:Date.now(),actor,operation,args}));
  if(data.length>MAX_REQ)throw Error('Message too large');
- // Only fixed read-only process/app inventories use the longer bounded
- // budget (PowerShell itself has a 25s deadline). Other operations retain 8s.
- const timeout=['processes','apps'].includes(operation)?32000:8000;
+ // Fixed read-only process/app inventories and preauthorized slow actions use the
+ // longer bounded budget (PowerShell itself has a 25s deadline). Other operations retain 8s.
+ const timeout=['processes','apps','request_action','desktop_request','metrics'].includes(operation)?32000:8000;
  const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-DC-Signature':signed(key,'request',data)},body:data,redirect:'error',signal:AbortSignal.timeout(timeout)});
  if(r.status!==200||!r.body)throw Error('Device workspace unavailable');
  const bytes=await bounded(r.body,MAX_RES);

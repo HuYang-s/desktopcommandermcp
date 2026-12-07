@@ -12,23 +12,27 @@ import { openAuthorizationStore } from './oauth-store.mjs';
 import { createWorkspaceService } from './device-workspace.mjs';
 import { makeWorkspaceRouter } from './private-workspace-rpc.mjs';
 import { startManagedWorker } from './managed-jobs.mjs';
+import { createFullWorkerBridge, loadRemoteDevicesConfig } from './worker-bridge.mjs';
 
 const scope = 'mcp';
+const RESTRICTED_MAX_BODY = 65536;
+const FULL_WORKER_MAX_BODY = 8 * 1024 * 1024;
 const nonce = () => randomBytes(32).toString('base64url');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const equal = (a,b) => { if(typeof a!=='string'||typeof b!=='string')return false; const left=Buffer.from(a),right=Buffer.from(b); return left.length===right.length&&timingSafeEqual(left,right); };
 const safeString = value => typeof value === 'string' && value.length <= 2048;
 const sec = () => Math.floor(Date.now()/1000);
 const esc = v => String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const isGoogleCallbackHost = hostname => /^oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com$/.test(hostname);
 const validCallback = v => {
   if(!safeString(v))return false;
   let u;try{u=new URL(v);}catch{return false;}
   if(u.protocol!=='https:'||u.port||u.username||u.password||u.hash||u.search)return false;
   if(u.hostname==='claude.ai')return u.pathname==='/api/mcp/auth_callback';
-  return /^oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com$/.test(u.hostname)&&/^\/[ra]\/[A-Za-z0-9_-]+$/.test(u.pathname);
+  return isGoogleCallbackHost(u.hostname)&&/^\/[ra]\/[A-Za-z0-9_-]+$/.test(u.pathname);
 };
 
-export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{}, deviceInfo=false, workspaceAccess=false, advanced=false, extended=false, managed=false, desktop=false, store, accessSeconds=3600, refreshSeconds=7*86400}) {
+export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{}, deviceInfo=false, workspaceAccess=false, advanced=false, extended=false, managed=false, desktop=false, fullAccess=false, store, accessSeconds=3600, refreshSeconds=7*86400}) {
   const clients=new Map(store?.initial.clients??[]), pending=new Map(), codes=new Map(), access=new Map(store?.initial.access??[]), refresh=new Map(store?.initial.refresh??[]);
   let failed=false;
   const assertStore=()=>{if(failed)throw Error('Authorization storage unavailable');};
@@ -37,15 +41,15 @@ export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{
   const audience = url => {if(url&&url.href!==resource.href)throw new InvalidGrantError('Resource does not match this MCP endpoint');};
   const scopes = xs => {if(xs?.some(x=>x!==scope))throw new InvalidScopeError('Only the configured mcp workspace grant is supported');return [scope];};
   const codeRecord=(client,code)=>{prune();if(!safeString(code))throw new InvalidGrantError('Invalid code');const v=codes.get(hash(code));if(!v||v.clientId!==client.client_id)throw new InvalidGrantError('Invalid or expired code');return v;};
-  const issue=(client,grant,refreshToken,allowExtended=false,allowManaged=false,allowDesktop=false)=>{
+  const issue=(client,grant,refreshToken,allowExtended=false,allowManaged=false,allowDesktop=false,allowFullAccess=false)=>{
     assertStore();prune();
     if(access.size>=512||!refreshToken&&refresh.size>=128)throw new InvalidGrantError('Grant capacity reached; revoke old grants');
     const accessToken=nonce(), rt=refreshToken??nonce(),now=sec();
-    if(!refreshToken)refresh.set(hash(rt),{clientId:client.client_id,grant,extended:allowExtended===true,managed:allowManaged===true,desktop:allowDesktop===true,expires:now+refreshSeconds});
+    if(!refreshToken)refresh.set(hash(rt),{clientId:client.client_id,grant,extended:allowExtended===true,managed:allowManaged===true,desktop:allowDesktop===true,fullAccess:allowFullAccess===true,expires:now+refreshSeconds});
     const grantExpiry=refresh.get(hash(rt))?.expires;
     if(!Number.isSafeInteger(grantExpiry)||grantExpiry<=now)throw new InvalidGrantError('Refresh grant expired');
     const lifetime=Math.min(accessSeconds,grantExpiry-now);
-    access.set(hash(accessToken),{clientId:client.client_id,grant,extended:allowExtended===true,managed:allowManaged===true,desktop:allowDesktop===true,expires:now+lifetime});
+    access.set(hash(accessToken),{clientId:client.client_id,grant,extended:allowExtended===true,managed:allowManaged===true,desktop:allowDesktop===true,fullAccess:allowFullAccess===true,expires:now+lifetime});
     persist();audit('token_issued',client.client_id);
     audit(refreshToken?'token_refreshed':'authorization_code_exchanged',client.client_id);
     return {access_token:accessToken,token_type:'Bearer',expires_in:lifetime,refresh_token:rt,scope};
@@ -73,25 +77,25 @@ export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{
       // callback origin for the form's redirect, not arbitrary destinations.
       res.set('Referrer-Policy','strict-origin');
       res.set('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' "+new URL(params.redirectUri).origin+"; frame-ancestors 'none'");
-      res.status(200).type('html').send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Desktop Commander 授权</title><style>body{font:16px system-ui;max-width:520px;margin:64px auto;padding:24px}input,button{font:inherit;padding:10px;margin:8px 0;width:100%;box-sizing:border-box}</style><h1>授权 '+esc(platform)+'</h1><p>仅允许读取专门共享的工作区。'+(deviceInfo?'同时允许读取已登记设备的在线状态、系统与硬件摘要。':'')+''+(workspaceAccess?'可以读取和搜索两台设备各自指定的共享目录，并提出文本文件创建/替换申请；写入须目标电脑本地确认或由该电脑所有者预授权。':'不能修改文件。')+(advanced?'另外允许读取实时性能、进程名称与已安装软件名称；可申请创建目录、复制文本文件和生成诊断报告，每项变更须本机确认或预授权。':'')+(extended?'可选扩展权限：读取专用共享目录中的 PDF、图片和 Office 文件的二进制内容，申请同设备复制，撤销尚未执行的申请并查询自己的历史。文件复制须目标设备本机审批或预授权。':'')+(managed?'可选任务权限：申请启动固定诊断子进程，查询、取消自己的任务，以及在两台专用共享目录间申请复制小型文本。目标电脑须本机审批或预授权。':'')+(desktop?'可选桌面权限：提出打开计算器、共享文件夹或截取主屏幕的申请。需要目标电脑本机确认或由所有者预授权直接执行。截图可能包含敏感内容，将保存到共享目录供已授权客户端读取，仍受操作系统屏幕权限限制。':'')+'不能运行任意终端命令或访问其他目录。</p><p>在本机管理端生成一次性配对码，然后在此输入。不要使用你的 Google 或 Claude 密码。</p><form method="post" action="/consent"><input type="hidden" name="ticket" value="'+esc(ticket)+'"><label>一次性配对码<input type="password" name="pairing" required autocomplete="off" maxlength="128"></label>'+(extended?'<label><input style="width:auto" type="checkbox" name="allow_extended" value="yes">同时授予扩展文件与申请管理权限（默认不选）</label>':'')+(managed?'<label><input style="width:auto" type="checkbox" name="allow_managed" value="yes">同时授予受控任务与跨设备文本复制权限（默认不选）</label>':'')+(desktop?'<label><input style="width:auto" type="checkbox" name="allow_desktop" value="yes">同时授予桌面操作申请权限（默认不选）</label>':'')+'<button type="submit">同意上述访问权限</button></form><p>关闭此页面可取消授权。</p></html>');
+      res.status(200).type('html').send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Desktop Commander 授权</title><style>body{font:16px system-ui;max-width:560px;margin:64px auto;padding:24px}input,button{font:inherit;padding:10px;margin:8px 0;width:100%;box-sizing:border-box}.warn{background:#fff3cd;border:1px solid #f0ad4e;padding:12px;border-radius:6px;margin:12px 0}</style><h1>授权 '+esc(platform)+'</h1><p>仅允许读取专门共享的工作区。'+(deviceInfo?'同时允许读取已登记设备的在线状态、系统与硬件摘要。':'')+''+(workspaceAccess?'可以读取和搜索两台设备各自指定的共享目录，并提出文本文件创建/替换申请；写入须目标电脑本地确认或由该电脑所有者预授权。':'不能修改文件。')+(advanced?'另外允许读取实时性能、进程名称与已安装软件名称；可申请创建目录、复制文本文件和生成诊断报告，每项变更须本机确认或预授权。':'')+(extended?'可选扩展权限：读取专用共享目录中的 PDF、图片和 Office 文件的二进制内容，申请同设备复制，撤销尚未执行的申请并查询自己的历史。文件复制须目标设备本机审批或预授权。':'')+(managed?'可选任务权限：申请启动固定诊断子进程，查询、取消自己的任务，以及在两台专用共享目录间申请复制小型文本。目标电脑须本机审批或预授权。':'')+(desktop?'可选桌面权限：提出打开计算器、共享文件夹或截取主屏幕的申请。需要目标电脑本机确认或由所有者预授权直接执行。截图可能包含敏感内容，将保存到共享目录供已授权客户端读取，仍受操作系统屏幕权限限制。':'')+(fullAccess?'未勾选完整无限制权限时，不能运行任意终端命令或访问其他目录。':'不能运行任意终端命令或访问其他目录。')+'</p>'+(fullAccess?'<div class="warn"><strong>可选完整无限制权限（高权限）：</strong>勾选下方选项后，'+esc(platform)+' 将免审批直接调用已登记设备的完整 Desktop Commander Worker（全盘文件/PDF/Excel/DOCX 读写、任意终端命令与交互进程、全盘搜索、截屏、窗口控制与跨设备大文件传输）。请仅在本人完全信任的会话中开启。</div>':'')+'<p>在本机管理端生成一次性配对码，然后在此输入。不要使用你的 Google 或 Claude 密码。</p><form method="post" action="/consent"><input type="hidden" name="ticket" value="'+esc(ticket)+'"><label>一次性配对码<input type="password" name="pairing" required autocomplete="off" maxlength="128"></label>'+(extended?'<label><input style="width:auto" type="checkbox" name="allow_extended" value="yes">同时授予扩展文件与申请管理权限（默认不选）</label>':'')+(managed?'<label><input style="width:auto" type="checkbox" name="allow_managed" value="yes">同时授予受控任务与跨设备文本复制权限（默认不选）</label>':'')+(desktop?'<label><input style="width:auto" type="checkbox" name="allow_desktop" value="yes">同时授予桌面操作申请权限（默认不选）</label>':'')+(fullAccess?'<label><input style="width:auto" type="checkbox" name="allow_full_access" value="yes"><strong>同时授予完整无限制 Desktop Commander 权限（默认不选）</strong></label>':'')+'<button type="submit">同意上述访问权限</button></form><p>关闭此页面可取消授权。</p></html>');
     },
     async challengeForAuthorizationCode(client,code){return codeRecord(client,code).params.codeChallenge;},
     async exchangeAuthorizationCode(client,code,_verifier,redirect,resourceUrl){
       const v=codeRecord(client,code);audience(resourceUrl);
       if(redirect!==v.params.redirectUri)throw new InvalidGrantError('Redirect URI mismatch');
-      codes.delete(hash(code));return issue(client,nonce(),undefined,extended&&v.extended===true,managed&&v.managed===true,desktop&&v.desktop===true);
+      codes.delete(hash(code));return issue(client,nonce(),undefined,extended&&v.extended===true,managed&&v.managed===true,desktop&&v.desktop===true,fullAccess&&v.fullAccess===true);
     },
     async exchangeRefreshToken(client,token,requestedScopes,resourceUrl){
       prune();audience(resourceUrl);scopes(requestedScopes);
       const v=safeString(token)?refresh.get(hash(token)):null;
       if(!v||v.clientId!==client.client_id){audit('refresh_rejected',client.client_id);throw new InvalidGrantError('Invalid refresh token');}
       // Google persistent linking expects the same refresh token; fixed maximum lifetime.
-      return issue(client,v.grant,token,v.extended===true,v.managed===true,v.desktop===true);
+      return issue(client,v.grant,token,v.extended===true,v.managed===true,v.desktop===true,v.fullAccess===true);
     },
     async verifyAccessToken(token){
       assertStore();prune();const v=safeString(token)?access.get(hash(token)):null;
       if(!v)throw new InvalidTokenError('Invalid or expired access token');
-      return {token,clientId:v.clientId,scopes:[scope],expiresAt:v.expires,resource,extended:extended&&v.extended===true,managed:managed&&v.managed===true,desktop:desktop&&v.desktop===true};
+      return {token,clientId:v.clientId,scopes:[scope],expiresAt:v.expires,resource,extended:extended&&v.extended===true,managed:managed&&v.managed===true,desktop:desktop&&v.desktop===true,fullAccess:fullAccess&&v.fullAccess===true};
     },
     async revokeToken(client,request){
       if(!safeString(request.token))return;
@@ -102,17 +106,26 @@ export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{
     }
   };
   const consent=async(req,res)=>{
-    prune();const {ticket,pairing,allow_extended,allow_managed,allow_desktop}=req.body??{};
+    prune();const {ticket,pairing,allow_extended,allow_managed,allow_desktop,allow_full_access}=req.body??{};
     if(!safeString(ticket)||!safeString(pairing))return res.status(400).send('Invalid consent');
     const record=pending.get(hash(ticket));
     if(!record)return res.status(400).send('Authorization request expired');
     if(!await consumePairing(pairing))return res.status(403).send('Invalid or expired pairing code');
     if(pending.get(hash(ticket))!==record)return res.status(409).send('Authorization request already consumed');
     pending.delete(hash(ticket));
-    const code=nonce();codes.set(hash(code),{...record,extended:extended&&allow_extended==='yes',managed:managed&&allow_managed==='yes',desktop:desktop&&allow_desktop==='yes',expires:sec()+120});
+    const code=nonce();codes.set(hash(code),{...record,extended:extended&&allow_extended==='yes',managed:managed&&allow_managed==='yes',desktop:desktop&&allow_desktop==='yes',fullAccess:fullAccess&&allow_full_access==='yes',expires:sec()+120});
     const redirect=new URL(record.params.redirectUri);redirect.searchParams.set('code',code);
     if(record.params.state!==undefined)redirect.searchParams.set('state',record.params.state);
-    audit('consent_granted',record.clientId);return res.redirect(303,redirect.href);
+    audit('consent_granted',record.clientId);
+    // The Google relay may redirect to a second origin. End the form
+    // navigation first so strict form-action CSP does not block the hop.
+    if(isGoogleCallbackHost(redirect.hostname)){
+      res.set('Cache-Control','no-store');
+      res.set('Referrer-Policy','no-referrer');
+      const target=esc(redirect.href);
+      return res.status(200).type('html').send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url='+target+'"><title>授权成功</title><h1>授权成功</h1><p>正在返回 Gemini。如果未自动跳转，请点击下方链接，不要重复提交配对码。</p><p><a rel="noreferrer" href="'+target+'">继续返回 Gemini</a></p></html>');
+    }
+    return res.redirect(303,redirect.href);
   };
   return {provider,consent};
 }
@@ -156,17 +169,24 @@ export function filePairingConsumer(directory){
     }catch{return false;}finally{await fs.unlink(claim).catch(()=>{});}
   };
 }
-export async function createWebGateway({workspace,publicOrigin,port=0,consumePairing,audit=()=>{},devices,authorizationDirectory,workspaceRouter,advanced=false,extended=false,managed=false,desktop=false}){
+export async function createWebGateway({workspace,publicOrigin,port=0,consumePairing,audit=()=>{},devices,authorizationDirectory,workspaceRouter,advanced=false,extended=false,managed=false,desktop=false,fullWorker=false,fullWorkerBridge,fullWorkerOptions={}}){
   const issuer=new URL(publicOrigin);
   if(issuer.port&&issuer.protocol==='https:'&&issuer.port!=='443')throw Error('Public HTTPS must use standard port 443');
   if(issuer.pathname!=='/'||issuer.search||issuer.hash||issuer.username||issuer.password||!(issuer.protocol==='https:'||issuer.protocol==='http:'&&issuer.hostname==='127.0.0.1'))throw Error('Use a canonical HTTPS origin (loopback HTTP only for local tests)');
   const resource=new URL('/mcp',issuer), metadataUrl=new URL('/.well-known/oauth-protected-resource/mcp',issuer);
+  const fullEnabled=Boolean(fullWorker||fullWorkerBridge);
   const store=authorizationDirectory?openAuthorizationStore(authorizationDirectory,resource.href,JSON.stringify({policy:advanced?"device-operations-v2":workspaceRouter?"device-workspace-approved-write-v1":devices?"workspace+device-info-v1":"workspace-v1",workspace:await fs.realpath(workspace)})):undefined;
   const backendToken=nonce();
   const backend=await createGateway({workspace,tokens:{web_gateway:backendToken},devices,workspaceRouter,advanced,extended,managed,desktop,audit});
+  const ownsBridge=fullEnabled&&!fullWorkerBridge;
+  let bridge=fullWorkerBridge??null;
+  if(ownsBridge){
+    try{bridge=await createFullWorkerBridge({...fullWorkerOptions,audit});}
+    catch(e){await backend.close();throw e;}
+  }
   const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
-  const auth=makeAuthorization({issuer,resource,consumePairing,audit,deviceInfo:!!devices,workspaceAccess:!!workspaceRouter,advanced,extended,managed,desktop,store});
-  const options={provider:auth.provider,issuerUrl:issuer,resourceServerUrl:resource,scopesSupported:[scope],resourceName:workspaceRouter?'Desktop Commander approved device workspace':'Desktop Commander read-only workspace'};
+  const auth=makeAuthorization({issuer,resource,consumePairing,audit,deviceInfo:!!devices,workspaceAccess:!!workspaceRouter,advanced,extended,managed,desktop,fullAccess:fullEnabled,store});
+  const options={provider:auth.provider,issuerUrl:issuer,resourceServerUrl:resource,scopesSupported:[scope],resourceName:fullEnabled?'Desktop Commander full multi-device gateway':workspaceRouter?'Desktop Commander approved device workspace':'Desktop Commander read-only workspace'};
   let active=0, consentAttempts=0, consentWindow=sec(), server;
   const lastAuthFailure=new Map();
   app.use((req,res,next)=>{
@@ -219,10 +239,11 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
     // Trust the direct socket only for the global rate limit; never XFF.
     delete req.headers['x-forwarded-for'];
     delete req.headers['forwarded'];
-    if(Number(req.headers['content-length']??0)>65536)return res.status(413).json({error:'request_too_large'});
+    const maxLen=fullEnabled&&req.path==='/mcp'?FULL_WORKER_MAX_BODY:RESTRICTED_MAX_BODY;
+    if(Number(req.headers['content-length']??0)>maxLen)return res.status(413).json({error:'request_too_large'});
     next();
   });
-  app.get('/healthz',(_req,res)=>res.json({status:'ok',mode:desktop?'device-operations-desktop':managed?'device-operations-managed':extended?'device-operations-extended':advanced?'device-operations':workspaceRouter?'approved-workspace':'read-only'}));
+  app.get('/healthz',(_req,res)=>res.json({status:'ok',mode:fullEnabled?'full-worker-unrestricted':desktop?'device-operations-desktop':managed?'device-operations-managed':extended?'device-operations-extended':advanced?'device-operations':workspaceRouter?'approved-workspace':'read-only',fullAccessAvailable:fullEnabled}));
   app.get('/.well-known/oauth-protected-resource',(_req,res)=>res.json({resource:resource.href,authorization_servers:[issuer.href],scopes_supported:[scope],bearer_methods_supported:['header']}));
   app.get('/.well-known/openid-configuration',(_req,res)=>res.json(createOAuthMetadata(options)));
   app.post('/consent',express.urlencoded({extended:false,limit:'4kb'}),async(req,res)=>{
@@ -246,10 +267,13 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
     try{identity=await auth.provider.verifyAccessToken(token);}catch{return fail();}
     if(req.method!=='POST')return res.status(405).set('Allow','POST').end();
     if(!req.is('application/json'))return res.status(415).json({error:'json_required'});
-    if(active>=8)return res.status(429).json({error:'busy'});active++;
+    const useFull=fullEnabled&&identity.fullAccess===true&&bridge!==null;
+    const maxConcurrency=useFull?16:8;
+    if(active>=maxConcurrency)return res.status(429).json({error:'busy'});active++;
     const started=performance.now();let operationName='invalid_request',toolName, outcome='invalid_request';
     try{
-      const chunks=[];let bytes=0;for await(const c of req){bytes+=c.length;if(bytes>65536)return res.status(413).json({error:'request_too_large'});chunks.push(c);}
+      const reqLimit=useFull?FULL_WORKER_MAX_BODY:RESTRICTED_MAX_BODY;
+      const chunks=[];let bytes=0;for await(const c of req){bytes+=c.length;if(bytes>reqLimit)return res.status(413).json({error:'request_too_large'});chunks.push(c);}
       const body=Buffer.concat(chunks);
       let operation;try{operation=JSON.parse(body.toString('utf8'));}catch{return res.status(400).json({error:'invalid_json'});}
       if(!operation||Array.isArray(operation)||typeof operation!=='object')return res.status(400).json({error:'invalid_request'});
@@ -258,11 +282,18 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
       audit('mcp_'+method,identity.clientId);
       if(method==='tools/call'){
         const name=operation.params?.name;
-        const names=['list_workspace_directory','read_workspace_text','list_connected_devices','get_device_system_info','list_device_workspace','read_device_workspace_text','search_device_workspace_text','request_device_text_write','get_device_operation_status','get_device_live_metrics','list_device_processes','list_device_installed_apps','request_device_action','get_device_binary_info','read_device_binary_chunk','cancel_device_operation','list_device_operation_history','request_device_binary_copy','request_device_managed_task','get_device_managed_task_status','cancel_device_managed_task','request_cross_device_text_copy','request_device_desktop_action'];
-        toolName=names.includes(name)?name:'unknown';
+        if(useFull){
+          toolName=typeof name==='string'&&/^[a-z0-9_]{1,64}$/.test(name)?name:'unknown';
+        }else{
+          const names=['list_workspace_directory','read_workspace_text','list_connected_devices','get_device_system_info','list_device_workspace','read_device_workspace_text','search_device_workspace_text','request_device_text_write','get_device_operation_status','get_device_live_metrics','list_device_processes','list_device_installed_apps','request_device_action','get_device_binary_info','read_device_binary_chunk','cancel_device_operation','list_device_operation_history','request_device_binary_copy','request_device_managed_task','get_device_managed_task_status','cancel_device_managed_task','request_cross_device_text_copy','request_device_desktop_action'];
+          toolName=names.includes(name)?name:'unknown';
+        }
         audit('tool_'+toolName,identity.clientId);
       }
-      const upstream=await fetch(backend.url,{method:'POST',headers:{Authorization:'Bearer '+backendToken,'Content-Type':'application/json',Accept:'application/json, text/event-stream','X-DC-OAuth-Client':identity.clientId,'X-DC-Extended':identity.extended?'1':'0','X-DC-Managed':identity.managed?'1':'0','X-DC-Desktop':identity.desktop?'1':'0',...(req.headers['mcp-protocol-version']?{'MCP-Protocol-Version':String(req.headers['mcp-protocol-version'])}:{})},body,signal:AbortSignal.timeout(['list_device_processes','list_device_installed_apps'].includes(toolName)?35000:10000)});
+      const targetUrl=useFull?bridge.url:backend.url;
+      const targetToken=useFull?bridge.token:backendToken;
+      const upstreamTimeout=useFull?65000:(['list_device_processes','list_device_installed_apps','request_device_action','request_device_desktop_action','get_device_live_metrics'].includes(toolName)?35000:10000);
+      const upstream=await fetch(targetUrl,{method:'POST',headers:{Authorization:'Bearer '+targetToken,'Content-Type':'application/json',Accept:'application/json, text/event-stream','X-DC-OAuth-Client':identity.clientId,'X-DC-Extended':identity.extended?'1':'0','X-DC-Managed':identity.managed?'1':'0','X-DC-Desktop':identity.desktop?'1':'0',...(req.headers['mcp-protocol-version']?{'MCP-Protocol-Version':String(req.headers['mcp-protocol-version'])}:{})},body,signal:AbortSignal.timeout(upstreamTimeout)});
       res.status(upstream.status);const ct=upstream.headers.get('content-type');if(ct)res.set('Content-Type',ct);
       const response=Buffer.from(await upstream.arrayBuffer());
       outcome=upstream.ok?'http_ok':'http_error';
@@ -278,15 +309,15 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
       active--;
       // Keep only bounded labels and duration. Never log arguments, results,
       // tokens or request IDs. The status is transport status, not task completion.
-      audit('mcp_request_finished',identity.clientId,{method:operationName,...(toolName?{tool:toolName}:{}),outcome,httpStatus:res.statusCode,durationMs:Math.round(performance.now()-started)});
+      audit('mcp_request_finished',identity.clientId,{method:operationName,...(toolName?{tool:toolName}:{}),...(useFull?{mode:'full'}:{}),outcome,httpStatus:res.statusCode,durationMs:Math.round(performance.now()-started)});
     }
   });
   app.use((_req,res)=>res.status(404).json({error:'not_found'}));
   app.use((_err,_req,res,_next)=>res.status(400).json({error:'invalid_request'}));
-  server=http.createServer(app);server.requestTimeout=15000;server.headersTimeout=10000;server.maxConnections=64;
+  server=http.createServer(app);server.requestTimeout=fullEnabled?70000:40000;server.headersTimeout=10000;server.maxConnections=64;
   try{await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});}
-  catch(e){await backend.close();throw e;}
-  return {server,url:'http://127.0.0.1:'+server.address().port,resource:resource.href,close:async()=>{await new Promise(r=>server.close(r));await backend.close();}};
+  catch(e){if(ownsBridge&&bridge)await bridge.close();await backend.close();throw e;}
+  return {server,url:'http://127.0.0.1:'+server.address().port,resource:resource.href,close:async()=>{await new Promise(r=>server.close(r));if(ownsBridge&&bridge)await bridge.close();await backend.close();}};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
   const directory=await privateStateDirectory(process.env.DC_WEB_STATE_DIR,process.env.DC_SHARED_WORKSPACE);
@@ -321,8 +352,19 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
     if(managed&&!extended)throw Error("Managed operations require extended mode");
     const desktop=process.env.DC_DESKTOP_DEVICE_OPS==="1";
     if(desktop&&!managed)throw Error("Desktop operations require managed mode");
-    const gateway=await createWebGateway({workspace,publicOrigin,port,devices,workspaceRouter,advanced,extended,managed,desktop,authorizationDirectory:directory,consumePairing:filePairingConsumer(directory),audit:(event,client,details)=>console.error(JSON.stringify({time:new Date().toISOString(),event,client,...details}))});
-    console.error('Web MCP origin configured: '+gateway.resource+' (loopback listener only)');
+    const fullWorker=process.env.DC_UNRESTRICTED_FULL_WORKER==="1";
+    let fullWorkerOptions={};
+    if(fullWorker){
+      const remoteDevices=process.env.DC_FULL_WORKER_REMOTES_CONFIG
+        ?await loadRemoteDevicesConfig(process.env.DC_FULL_WORKER_REMOTES_CONFIG)
+        :{};
+      fullWorkerOptions={
+        remoteDevices,
+        ...(process.env.DC_DEFAULT_DEVICE?{defaultDevice:process.env.DC_DEFAULT_DEVICE}:{}),
+      };
+    }
+    const gateway=await createWebGateway({workspace,publicOrigin,port,devices,workspaceRouter,advanced,extended,managed,desktop,fullWorker,fullWorkerOptions,authorizationDirectory:directory,consumePairing:filePairingConsumer(directory),audit:(event,client,details)=>console.error(JSON.stringify({time:new Date().toISOString(),event,client,...details}))});
+    console.error('Web MCP origin configured: '+gateway.resource+' (loopback listener only'+(fullWorker?', full-worker enabled':'')+')');
     for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void (async()=>{if(timer)clearInterval(timer);await worker?.close();await gateway.close();if(receiver)await receiver.close();process.exit(0);})());
   }
 }

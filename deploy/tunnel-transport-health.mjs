@@ -24,5 +24,11 @@ export async function checkTransport(port, maxAge = 120) {
   }
   const [live, ready, metrics] = await Promise.all([probe('/healthz'), probe('/readyz'), probe('/metrics', true)]);
   const age = metrics.ok ? parsePollAge(metrics.text) : null;
-  return { live: live.ok, ready: ready.ok, poll_age_seconds: age, poll_fresh: age !== null && age <= maxAge, ok: live.ok && ready.ok && age !== null && age <= maxAge };
+  const failures = [];
+  if (!live.ok) failures.push('liveness_failed');
+  if (!ready.ok) failures.push('readiness_failed');
+  if (!metrics.ok) failures.push('metrics_unavailable');
+  else if (age === null) failures.push('poll_timestamp_unverified');
+  else if (age > maxAge) failures.push('poll_stale');
+  return { live: live.ok, ready: ready.ok, poll_age_seconds: age, poll_fresh: age !== null && age <= maxAge, ok: failures.length === 0, failures };
 }

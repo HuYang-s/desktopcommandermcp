@@ -51,7 +51,7 @@ export interface TunnelInstance {
   pid: number;
   port: number;
   mcp: McpIdentity;
-  transport?: { live: boolean; ready: boolean; poll_age_seconds: number | null; poll_fresh: boolean; ok: boolean } | null;
+  transport?: { live: boolean; ready: boolean; poll_age_seconds: number | null; poll_fresh: boolean; ok: boolean; failures?: string[] } | null;
   managed: boolean;
   profileId: string | null;
   startedAt: string | null;

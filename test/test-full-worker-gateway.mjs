@@ -156,6 +156,27 @@ try {
     /401|unavailable/
   );
 
+  // 2b. Verify Tailscale userspace-networking loopback + Host header mode.
+  const tsRpc = await createFullWorkerRPC({
+    bind: '127.0.0.1',
+    expectedPeer: '127.0.0.1',
+    tailscaleAddress: '100.78.29.3',
+    port: 0,
+    key,
+    worker: remoteWorker,
+  });
+  try {
+    const tsPort = tsRpc.server.address().port;
+    const badHost = await fetch('http://127.0.0.1:' + tsPort + '/full-worker-rpc', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(badHost.status, 403);
+  } finally {
+    await tsRpc.close();
+  }
+
   // 3. Create Full Worker Bridge and OAuth Web Gateway.
   bridge = await createFullWorkerBridge({
     localDeviceId: 'mac',

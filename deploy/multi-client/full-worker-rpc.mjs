@@ -514,9 +514,17 @@ export async function createFullWorkerRPC({
   port = 8771,
   key,
   worker,
+  tailscaleAddress,
   test = false,
 }) {
-  if (!allowedIP(bind, test) || !allowedIP(expectedPeer, test) || !validKey(key)) {
+  // Tailscale --tun=userspace-networking proxies incoming 100.x.y.z traffic to
+  // 127.0.0.1 while preserving the Tailscale IP in the HTTP Host header.
+  const userspaceTailscale =
+    bind === '127.0.0.1' && expectedPeer === '127.0.0.1' && privateIP(tailscaleAddress);
+  if (
+    (!userspaceTailscale && (!allowedIP(bind, test) || !allowedIP(expectedPeer, test))) ||
+    !validKey(key)
+  ) {
     throw Error('Private peer IP and random HMAC key required');
   }
   const seen = new Map();
@@ -531,10 +539,13 @@ export async function createFullWorkerRPC({
         res.destroy();
       }
     };
-    const expectedHost = bind + ':' + server.address().port;
+    const actualPort = server.address().port;
+    const allowedHosts = userspaceTailscale
+      ? new Set([tailscaleAddress + ':' + actualPort, ...(test ? ['127.0.0.1:' + actualPort] : [])])
+      : new Set([bind + ':' + actualPort]);
     if (
       req.socket.remoteAddress !== expectedPeer ||
-      req.headers.host !== expectedHost ||
+      !allowedHosts.has(req.headers.host) ||
       req.url !== '/full-worker-rpc' ||
       req.method !== 'POST' ||
       req.headers.origin !== undefined
@@ -685,6 +696,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     port: cfg.port ?? 8771,
     key: cfg.key,
     worker,
+    tailscaleAddress: cfg.tailscaleAddress,
     test: cfg.test === true,
   });
   console.error('Full-worker private RPC ready at ' + rpc.url);

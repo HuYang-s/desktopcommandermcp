@@ -33,8 +33,8 @@ try{
  const q=new URLSearchParams({client_id:c.client_id,redirect_uri:redirect,response_type:'code',code_challenge:challenge,code_challenge_method:'S256',scope:'mcp',resource});
  const page=await get('/authorize?'+q),html=await page.text();assert(html.includes('系统与硬件摘要'));
  const ticket=html.match(/name="ticket" value="([^"]+)"/)[1],pairing=await mintPairing(state);
- const consent=await form('/consent',{ticket,pairing},{Origin:origin});assert.equal(consent.status,303);
- const code=new URL(consent.headers.get('location')).searchParams.get('code');
+ const consent=await form('/consent',{ticket,pairing},{Origin:origin});assert.equal(consent.status,200);
+ const code=new URL((await consent.text()).match(/http-equiv="refresh" content="0;url=([^"]+)"/)[1].replaceAll('&amp;','&')).searchParams.get('code');
  const tokenResult=await form('/token',{...creds,grant_type:'authorization_code',code,code_verifier:verifier,redirect_uri:redirect,resource});
  assert.equal(tokenResult.status,200);const tokens=await tokenResult.json();
  const rpc=async(method,params,token=tokens.access_token)=>get('/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+token},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});

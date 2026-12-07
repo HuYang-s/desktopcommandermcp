@@ -38,8 +38,9 @@ try{
  const q=new URLSearchParams({client_id:c.client_id,redirect_uri:redirect,response_type:'code',code_challenge:challenge,code_challenge_method:'S256',scope:'mcp',resource});
  const html=await (await req('/authorize?'+q)).text();assert(html.includes('实时性能'));assert(html.includes('每项变更须本机确认'));
  const ticket=html.match(/name="ticket" value="([^"]+)"/)[1],pairing=await mintPairing(dirs.auth);
- const consent=await form('/consent',{ticket,pairing},{Origin:origin});assert.equal(consent.status,303);
- const tok=await form('/token',{...creds,grant_type:'authorization_code',code:new URL(consent.headers.get('location')).searchParams.get('code'),code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(tok.status,200);const t=await tok.json();
+ const consent=await form('/consent',{ticket,pairing},{Origin:origin});assert.equal(consent.status,200);
+ const consentUrl=new URL((await consent.text()).match(/http-equiv="refresh" content="0;url=([^"]+)"/)[1].replaceAll('&amp;','&'));
+ const tok=await form('/token',{...creds,grant_type:'authorization_code',code:consentUrl.searchParams.get('code'),code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(tok.status,200);const t=await tok.json();
  const mcp=async(method,params)=>{const r=await req('/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+t.access_token},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});assert.equal(r.status,200);return (await r.json()).result;};
  assert.equal((await mcp('tools/list',{})).tools.length,13);
  const metrics=await mcp('tools/call',{name:'get_device_live_metrics',arguments:{device_id:'windows'}});assert(JSON.parse(metrics.content[0].text).memory.totalBytes>0);

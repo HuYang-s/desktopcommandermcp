@@ -58,8 +58,9 @@ try{
  const q=new URLSearchParams({client_id:c.client_id,redirect_uri:redirect,response_type:'code',code_challenge:challenge,code_challenge_method:'S256',scope:'mcp',resource});
  const html=await (await req('/authorize?'+q)).text();assert(html.includes('目标电脑本地确认或由该电脑所有者预授权'));
  const ticket=html.match(/name="ticket" value="([^"]+)"/)[1],pairing=await mintPairing(dirs.auth);
- const consent=await form('/consent',{ticket,pairing},{Origin:origin});assert.equal(consent.status,303);
- const token=await form('/token',{...creds,grant_type:'authorization_code',code:new URL(consent.headers.get('location')).searchParams.get('code'),code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(token.status,200);const tokens=await token.json();
+ const consent=await form('/consent',{ticket,pairing},{Origin:origin});assert.equal(consent.status,200);
+ const consentUrl=new URL((await consent.text()).match(/http-equiv="refresh" content="0;url=([^"]+)"/)[1].replaceAll('&amp;','&'));
+ const token=await form('/token',{...creds,grant_type:'authorization_code',code:consentUrl.searchParams.get('code'),code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(token.status,200);const tokens=await token.json();
  const mcp=async(method,params,extra={})=>{
  const r=await req('/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+tokens.access_token,...extra},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});assert.equal(r.status,200);return (await r.json()).result;};
  assert.equal((await mcp('tools/list',{})).tools.length,9);

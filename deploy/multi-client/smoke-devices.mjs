@@ -20,8 +20,9 @@ try{
  const q=new URLSearchParams({client_id:c.client_id,redirect_uri:redirect,response_type:'code',code_challenge:challenge,code_challenge_method:'S256',scope:'mcp',resource});
  const p=await req('/authorize?'+q);assert.equal(p.status,200);const html=await p.text();assert(html.includes('系统与硬件摘要'));
  const ticket=html.match(/name="ticket" value="([^"]+)"/)[1],pairing=await mintPairing(dir);
- const grant=await form('/consent',{ticket,pairing,...(process.env.DC_SMOKE_EXTENDED==='1'?{allow_extended:'yes'}:{}),...(process.env.DC_SMOKE_MANAGED==='1'?{allow_managed:'yes'}:{}),...(process.env.DC_SMOKE_DESKTOP==='1'?{allow_desktop:'yes'}:{})},{Origin:origin});assert.equal(grant.status,303);
- const code=new URL(grant.headers.get('location')).searchParams.get('code');
+ const grant=await form('/consent',{ticket,pairing,...(process.env.DC_SMOKE_EXTENDED==='1'?{allow_extended:'yes'}:{}),...(process.env.DC_SMOKE_MANAGED==='1'?{allow_managed:'yes'}:{}),...(process.env.DC_SMOKE_DESKTOP==='1'?{allow_desktop:'yes'}:{})},{Origin:origin});assert(grant.status===200||grant.status===303);
+ const grantHref=grant.status===303?grant.headers.get('location'):(await grant.text()).match(/http-equiv="refresh" content="0;url=([^"]+)"/)[1].replaceAll('&amp;','&');
+ const code=new URL(grantHref).searchParams.get('code');
  const response=await form('/token',{...creds,grant_type:'authorization_code',code,code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(response.status,200);tokens=await response.json();
  const rpc=async(method,params)=>{
   const r=await req('/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+tokens.access_token},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})},method==='tools/call'&&['list_device_processes','list_device_installed_apps'].includes(params.name)?40000:10000);

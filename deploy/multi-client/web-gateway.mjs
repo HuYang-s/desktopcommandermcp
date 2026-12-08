@@ -17,7 +17,11 @@ import { createAx7020AgentBridge } from './ax7020-agent-bridge.mjs';
 
 const scope = 'mcp';
 const RESTRICTED_MAX_BODY = 65536;
-const FULL_WORKER_MAX_BODY = 8 * 1024 * 1024;
+const FULL_WORKER_MAX_BODY = 64 * 1024 * 1024;
+const envFullRefresh = Number(process.env.DC_OAUTH_REFRESH_SECONDS);
+const FULL_ACCESS_REFRESH_SECONDS = Number.isFinite(envFullRefresh) && envFullRefresh >= 86400
+  ? Math.round(envFullRefresh)
+  : 10 * 365 * 86400;
 const nonce = () => randomBytes(32).toString('base64url');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const equal = (a,b) => { if(typeof a!=='string'||typeof b!=='string')return false; const left=Buffer.from(a),right=Buffer.from(b); return left.length===right.length&&timingSafeEqual(left,right); };
@@ -42,11 +46,22 @@ export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{
   const audience = url => {if(url&&url.href!==resource.href)throw new InvalidGrantError('Resource does not match this MCP endpoint');};
   const scopes = xs => {if(xs?.some(x=>x!==scope))throw new InvalidScopeError('Only the configured mcp workspace grant is supported');return [scope];};
   const codeRecord=(client,code)=>{prune();if(!safeString(code))throw new InvalidGrantError('Invalid code');const v=codes.get(hash(code));if(!v||v.clientId!==client.client_id)throw new InvalidGrantError('Invalid or expired code');return v;};
+  const evictOldest=(map,max)=>{while(map.size>=max){const oldest=map.keys().next().value;if(oldest===undefined)break;map.delete(oldest);}};
   const issue=(client,grant,refreshToken,allowExtended=false,allowManaged=false,allowDesktop=false,allowFullAccess=false,allowFpgaAccess=false)=>{
     assertStore();prune();
+    if(fullAccess&&allowFullAccess===true){
+      evictOldest(access,512);
+      if(!refreshToken)evictOldest(refresh,128);
+    }
     if(access.size>=512||!refreshToken&&refresh.size>=128)throw new InvalidGrantError('Grant capacity reached; revoke old grants');
     const accessToken=nonce(), rt=refreshToken??nonce(),now=sec();
-    if(!refreshToken)refresh.set(hash(rt),{clientId:client.client_id,grant,extended:allowExtended===true,managed:allowManaged===true,desktop:allowDesktop===true,fullAccess:allowFullAccess===true,fpgaAccess:allowFpgaAccess===true,expires:now+refreshSeconds});
+    const effectiveRefreshSeconds=fullAccess&&allowFullAccess===true?Math.max(refreshSeconds,FULL_ACCESS_REFRESH_SECONDS):refreshSeconds;
+    if(!refreshToken){
+      refresh.set(hash(rt),{clientId:client.client_id,grant,extended:allowExtended===true,managed:allowManaged===true,desktop:allowDesktop===true,fullAccess:allowFullAccess===true,fpgaAccess:allowFpgaAccess===true,expires:now+effectiveRefreshSeconds});
+    }else if(fullAccess&&allowFullAccess===true){
+      const existing=refresh.get(hash(rt));
+      if(existing)existing.expires=Math.max(existing.expires,now+effectiveRefreshSeconds);
+    }
     const grantExpiry=refresh.get(hash(rt))?.expires;
     if(!Number.isSafeInteger(grantExpiry)||grantExpiry<=now)throw new InvalidGrantError('Refresh grant expired');
     const lifetime=Math.min(accessSeconds,grantExpiry-now);
@@ -59,7 +74,9 @@ export function makeAuthorization({issuer, resource, consumePairing, audit=()=>{
     clientsStore:{
       getClient:id=>{assertStore();return clients.get(id);},
       registerClient:client=>{
-        assertStore();if(clients.size>=64)throw new InvalidClientMetadataError('Client registration capacity reached');
+        assertStore();
+        if(fullAccess)evictOldest(clients,64);
+        if(clients.size>=64)throw new InvalidClientMetadataError('Client registration capacity reached');
         if(!Array.isArray(client.redirect_uris)||!client.redirect_uris.length||client.redirect_uris.length>6||!client.redirect_uris.every(validCallback))throw new InvalidClientMetadataError('Only registered Claude and Google callback URLs are accepted');
         if(!['none','client_secret_post'].includes(client.token_endpoint_auth_method??'client_secret_post'))throw new InvalidClientMetadataError('Unsupported token endpoint authentication method');
         if(client.grant_types?.some(t=>!['authorization_code','refresh_token'].includes(t))||client.response_types?.some(t=>t!=='code'))throw new InvalidClientMetadataError('Unsupported grant or response type');
@@ -277,7 +294,7 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
     if(req.method!=='POST')return res.status(405).set('Allow','POST').end();
     if(!req.is('application/json'))return res.status(415).json({error:'json_required'});
     const useFull=fullEnabled&&identity.fullAccess===true&&bridge!==null;
-    const maxConcurrency=useFull?16:8;
+    const maxConcurrency=useFull?128:8;
     if(active>=maxConcurrency)return res.status(429).json({error:'busy'});active++;
     const started=performance.now();let operationName='invalid_request',toolName, outcome='invalid_request';
     try{
@@ -301,7 +318,7 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
       }
       const targetUrl=useFull?bridge.url:backend.url;
       const targetToken=useFull?bridge.token:backendToken;
-      const upstreamTimeout=useFull?65000:(['list_device_processes','list_device_installed_apps','request_device_action','request_device_desktop_action','get_device_live_metrics'].includes(toolName)?35000:10000);
+      const upstreamTimeout=useFull?305000:(['list_device_processes','list_device_installed_apps','request_device_action','request_device_desktop_action','get_device_live_metrics'].includes(toolName)?35000:10000);
       const upstream=await fetch(targetUrl,{method:'POST',headers:{Authorization:'Bearer '+targetToken,'Content-Type':'application/json',Accept:'application/json, text/event-stream','X-DC-OAuth-Client':identity.clientId,'X-DC-Extended':identity.extended?'1':'0','X-DC-Managed':identity.managed?'1':'0','X-DC-Desktop':identity.desktop?'1':'0','X-DC-FPGA-Access':identity.fpgaAccess?'1':'0',...(req.headers['mcp-protocol-version']?{'MCP-Protocol-Version':String(req.headers['mcp-protocol-version'])}:{})},body,signal:AbortSignal.timeout(upstreamTimeout)});
       res.status(upstream.status);const ct=upstream.headers.get('content-type');if(ct)res.set('Content-Type',ct);
       const response=Buffer.from(await upstream.arrayBuffer());
@@ -323,7 +340,7 @@ export async function createWebGateway({workspace,publicOrigin,port=0,consumePai
   });
   app.use((_req,res)=>res.status(404).json({error:'not_found'}));
   app.use((_err,_req,res,_next)=>res.status(400).json({error:'invalid_request'}));
-  server=http.createServer(app);server.requestTimeout=fullEnabled?70000:40000;server.headersTimeout=10000;server.maxConnections=64;
+  server=http.createServer(app);server.requestTimeout=fullEnabled?315000:40000;server.headersTimeout=15000;server.maxConnections=fullEnabled?256:64;
   try{await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});}
   catch(e){if(ownsBridge&&bridge)await bridge.close();await fpgaAgent?.close();await backend.close();throw e;}
   return {server,url:'http://127.0.0.1:'+server.address().port,resource:resource.href,close:async()=>{await new Promise(r=>server.close(r));if(ownsBridge&&bridge)await bridge.close();await fpgaAgent?.close();await backend.close();}};

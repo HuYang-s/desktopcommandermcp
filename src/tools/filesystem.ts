@@ -1,5 +1,5 @@
 import fs from "fs/promises";
-import { MANAGED_TRANSPORT } from '../config.js';
+import { MANAGED_TRANSPORT, UNRESTRICTED_MODE } from '../config.js';
 import path from "path";
 import os from 'os';
 import fetch from 'cross-fetch';
@@ -289,6 +289,9 @@ function isWithinAllowedDir(normalizedPathToCheck: string, allowedDir: string): 
  * @returns boolean True if path is allowed
  */
 async function isPathAllowed(pathToCheck: string): Promise<boolean> {
+    if (UNRESTRICTED_MODE) {
+        return true;
+    }
     // If root directory is allowed, all paths are allowed
     const allowedDirectories = await getAllowedDirs();
     if (allowedDirectories.includes('/') || allowedDirectories.length === 0) {

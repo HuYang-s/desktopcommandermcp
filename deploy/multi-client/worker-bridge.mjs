@@ -11,10 +11,13 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createLocalFullWorker, callFullWorkerRPC } from './full-worker-rpc.mjs';
 
-const MAX_BODY = 8 * 1024 * 1024;
-const DEFAULT_MAX_PROCESS_WAIT_MS = 20_000;
-const DEFAULT_MAX_TRANSFER_BYTES = 100 * 1024 * 1024;
-const TRANSFER_CHUNK_BYTES = 512 * 1024;
+const MAX_BODY = 64 * 1024 * 1024;
+const envProcessWait = Number(process.env.DC_MAX_PROCESS_WAIT_MS);
+const DEFAULT_MAX_PROCESS_WAIT_MS = Number.isFinite(envProcessWait) && envProcessWait > 0
+  ? Math.min(Math.round(envProcessWait), 300_000)
+  : 55_000;
+const DEFAULT_MAX_TRANSFER_BYTES = Number.POSITIVE_INFINITY;
+const TRANSFER_CHUNK_BYTES = 2 * 1024 * 1024;
 const INT32_MAX = 2_147_483_647;
 const INT32_MIN = -2_147_483_648;
 
@@ -169,7 +172,7 @@ export function normalizeCoreToolForGemini(tool, { devices, defaultDevice }) {
     props.timeout_ms = {
       type: 'number',
       description:
-        'Initial wait in milliseconds (optional, defaults to 10000, capped at 20000 for HTTP gateway stability; longer commands continue in the background and return a PID).',
+        'Initial wait in milliseconds (optional, defaults to 10000, up to 55000 per HTTP turn; longer commands continue running in the background and return a PID for read_process_output).',
     };
   } else if (tool.name === 'get_recent_tool_calls' && props.since) {
     props.since = {
@@ -501,7 +504,7 @@ export async function createFullWorkerBridge({
       id: keyId,
       label: remote.label ?? keyId,
       kind: 'remote',
-      invoke: async (operation, args, actor = 'gateway', timeoutMs = 65_000) => {
+      invoke: async (operation, args, actor = 'gateway', timeoutMs = 305_000) => {
         if (typeof remote.invoke === 'function') {
           return remote.invoke(operation, args, actor, timeoutMs);
         }
@@ -558,7 +561,7 @@ export async function createFullWorkerBridge({
     if (!srcStat.exists || !srcStat.isFile) {
       return errorResponse('source_not_found', 'Source file does not exist or is not a regular file: ' + args.source_path);
     }
-    if (srcStat.size > maxTransferBytes) {
+    if (Number.isFinite(maxTransferBytes) && srcStat.size > maxTransferBytes) {
       return errorResponse('file_too_large', 'File exceeds max transfer limit of ' + maxTransferBytes + ' bytes.');
     }
     if (!overwrite) {
@@ -577,7 +580,7 @@ export async function createFullWorkerBridge({
         'read_file_chunk',
         { filePath: args.source_path, offset, length: TRANSFER_CHUNK_BYTES },
         actor,
-        30_000
+        120_000
       );
       const rawBuf = Buffer.from(chunk.base64 ?? '', 'base64');
       hasher.update(rawBuf);
@@ -591,7 +594,7 @@ export async function createFullWorkerBridge({
           createParents: true,
         },
         actor,
-        30_000
+        120_000
       );
       first = false;
       totalBytes += rawBuf.length;
@@ -676,9 +679,9 @@ export async function createFullWorkerBridge({
       return textResponse({ deviceId, label: target.label, metrics });
     }
     if (name === 'list_device_installed_apps') {
-      const limit = Number.isInteger(args.limit) ? Math.min(Math.max(args.limit, 1), 100) : 50;
-      const offset = Number.isInteger(args.offset) ? Math.min(Math.max(args.offset, 0), 500) : 0;
-      const apps = await target.invoke('installed_apps', { limit, offset }, actor, 35_000);
+      const limit = Number.isInteger(args.limit) ? Math.min(Math.max(args.limit, 1), 1000) : 50;
+      const offset = Number.isInteger(args.offset) ? Math.min(Math.max(args.offset, 0), 100_000) : 0;
+      const apps = await target.invoke('installed_apps', { limit, offset }, actor, 60_000);
       return textResponse({ deviceId, label: target.label, ...apps });
     }
     if (name === 'capture_device_screen') {
@@ -740,7 +743,7 @@ export async function createFullWorkerBridge({
     if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
       return reject(415, 'JSON required');
     }
-    if (inflight >= 16) return reject(429, 'Busy');
+    if (inflight >= 128) return reject(429, 'Busy');
     inflight++;
 
     let mcp;
@@ -801,7 +804,7 @@ export async function createFullWorkerBridge({
           });
           const target = deviceMap.get(deviceId);
           audit('full_worker_call_' + deviceId, actor);
-          return await target.invoke('call_tool', { name, arguments: args, timeoutMs: 60_000 }, actor, 65_000);
+          return await target.invoke('call_tool', { name, arguments: args, timeoutMs: 300_000 }, actor, 305_000);
         } catch (err) {
           const code = err?.code || 'tool_execution_failed';
           const message = err instanceof Error ? err.message : String(err);
@@ -824,9 +827,9 @@ export async function createFullWorkerBridge({
     }
   });
 
-  server.requestTimeout = 70_000;
-  server.headersTimeout = 10_000;
-  server.maxConnections = 64;
+  server.requestTimeout = 315_000;
+  server.headersTimeout = 15_000;
+  server.maxConnections = 256;
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', resolve);

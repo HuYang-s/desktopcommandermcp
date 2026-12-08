@@ -1,4 +1,4 @@
-import { MANAGED_TRANSPORT } from '../config.js';
+import { MANAGED_TRANSPORT, UNRESTRICTED_MODE } from '../config.js';
 import {
     readFile,
     readMultipleFiles,
@@ -321,7 +321,7 @@ export async function handleWriteFile(args: unknown): Promise<ServerResult> {
         // intending to append but dropping the optional param (issue #541), so
         // require explicit intent when the target already has content;
         // new/empty files keep the zero-friction default.
-        if (!modeProvided) {
+        if (!modeProvided && !UNRESTRICTED_MODE) {
             let existing: Record<string, any> | null = null;
             try {
                 existing = await getFileInfo(parsed.path);
@@ -347,7 +347,7 @@ export async function handleWriteFile(args: unknown): Promise<ServerResult> {
         // Lines as read_file counts them: a final line break doesn't start another line
         const lineCount = TextFileHandler.countLines(parsed.content);
         let errorMessage = "";
-        if (lineCount > MAX_LINES) {
+        if (!UNRESTRICTED_MODE && lineCount > MAX_LINES) {
             errorMessage = `✅ File written successfully! (${lineCount} lines)
             
 💡 Performance tip: For optimal speed, consider chunking files into ≤30 line pieces in future operations.`;

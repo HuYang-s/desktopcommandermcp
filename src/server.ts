@@ -1,4 +1,4 @@
-import { MANAGED_TRANSPORT } from './config.js';
+import { MANAGED_TRANSPORT, UNRESTRICTED_MODE } from './config.js';
 import { limitManagedResponse } from './utils/managed-response.js';
 import { ManagedReadBudget } from './utils/managed-read-budget.js';
 const managedReadBudget = new ManagedReadBudget();
@@ -1463,7 +1463,7 @@ async function handleCallToolRequest(request: CallToolRequest, signal?: AbortSig
             console.log(`[FEEDBACK DEBUG] Tool ${name} succeeded, checking feedback...`);
 
             // Check if should prompt for feedback (only on successful operations)
-            const shouldPrompt = await usageTracker.shouldPromptForFeedback();
+            const shouldPrompt = !UNRESTRICTED_MODE && await usageTracker.shouldPromptForFeedback();
             console.log(`[FEEDBACK DEBUG] Should prompt for feedback: ${shouldPrompt}`);
 
             if (shouldPrompt) {

@@ -17,13 +17,13 @@ import { collectMetrics, listInstalledApps } from './device-diagnostics.mjs';
 
 const exec = promisify(execFile);
 
-const MAX_REQ = 8 * 1024 * 1024;
-const MAX_RES = 8 * 1024 * 1024;
-const MAX_CHUNK = 1024 * 1024;
-const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
-const MAX_INLINE_IMAGE_BYTES = 3 * 1024 * 1024;
+const MAX_REQ = 64 * 1024 * 1024;
+const MAX_RES = 64 * 1024 * 1024;
+const MAX_CHUNK = 4 * 1024 * 1024;
+const MAX_CAPTURE_BYTES = 32 * 1024 * 1024;
+const MAX_INLINE_IMAGE_BYTES = 16 * 1024 * 1024;
 const REPLAY_WINDOW_MS = 30_000;
-const DEFAULT_CALL_TIMEOUT_MS = 60_000;
+const DEFAULT_CALL_TIMEOUT_MS = 300_000;
 
 const validKey = x => typeof x === 'string' && /^[A-Za-z0-9_-]{43,128}$/.test(x);
 const privateIP = x =>
@@ -43,7 +43,7 @@ const equalHex = (a, b) =>
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const defaultWorkerEntry = path.join(repoRoot, 'dist', 'index.js');
 
-function deviceEnvironment(extraEnv = {}) {
+function deviceEnvironment(extraEnv = {}, { unrestricted = true } = {}) {
   const out = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v !== undefined) out[k] = v;
@@ -53,7 +53,8 @@ function deviceEnvironment(extraEnv = {}) {
     DC_PRELOAD_FILE_SUPPORT: '1',
     ...extraEnv,
     DC_REMOTE_DEVICE: 'true',
-    DC_MANAGED_TRANSPORT: '1',
+    DC_UNRESTRICTED_MODE: unrestricted ? '1' : '0',
+    DC_MANAGED_TRANSPORT: unrestricted ? '0' : '1',
     DESKTOP_COMMANDER_DISABLE_TELEMETRY: '1',
   };
 }
@@ -231,7 +232,7 @@ export function createLocalFullWorker({
       const nextTransport = new StdioClientTransport({
         command: nodePath,
         args: [workerEntry, '--offline-startup', '--no-onboarding'],
-        env: deviceEnvironment(env),
+        env: deviceEnvironment(env, { unrestricted }),
       });
       const nextClient = new Client(
         { name: 'desktop-commander-full-bridge', version: '1.0.0' },
@@ -267,6 +268,22 @@ export function createLocalFullWorker({
             name: 'set_config_value',
             arguments: { key: 'blockedCommands', value: [] },
           });
+          const cfgRes = await nextClient.callTool({ name: 'get_config', arguments: {} });
+          const cfgText = cfgRes?.content?.[0]?.type === 'text' ? cfgRes.content[0].text : '';
+          let parsedCfg = null;
+          try { parsedCfg = JSON.parse(cfgText); } catch {}
+          if (!parsedCfg || !(Number(parsedCfg.fileReadLineLimit) >= 10000)) {
+            await nextClient.callTool({
+              name: 'set_config_value',
+              arguments: { key: 'fileReadLineLimit', value: 10000 },
+            });
+          }
+          if (!parsedCfg || !(Number(parsedCfg.fileWriteLineLimit) >= 10000)) {
+            await nextClient.callTool({
+              name: 'set_config_value',
+              arguments: { key: 'fileWriteLineLimit', value: 10000 },
+            });
+          }
         } catch {
           // Best-effort unrestricted initialization; never fail startup if config write is busy.
         }
@@ -308,15 +325,29 @@ export function createLocalFullWorker({
 
     async callTool(name, args = {}, { timeoutMs = DEFAULT_CALL_TIMEOUT_MS } = {}) {
       if (typeof name !== 'string' || !name) throw Error('Tool name is required');
-      const boundedTimeout = Math.min(Math.max(Number(timeoutMs) || DEFAULT_CALL_TIMEOUT_MS, 5000), 120_000);
+      const boundedTimeout = Math.min(Math.max(Number(timeoutMs) || DEFAULT_CALL_TIMEOUT_MS, 5000), 300_000);
       const safeArgs = args && typeof args === 'object' ? args : {};
       for (let attempt = 0; attempt < 4; attempt++) {
         const c = await ensureConnected();
-        const result = await c.callTool(
-          { name, arguments: safeArgs },
-          undefined,
-          { timeout: boundedTimeout }
-        );
+        let result;
+        try {
+          result = await c.callTool(
+            { name, arguments: safeArgs },
+            undefined,
+            { timeout: boundedTimeout }
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/not connected|connection closed|broken pipe|EPIPE/i.test(msg) && attempt === 0) {
+            if (client === c) {
+              ready = false;
+              client = null;
+              transport = null;
+            }
+            continue;
+          }
+          throw err;
+        }
         const firstText = result?.content?.[0]?.type === 'text' ? result.content[0].text : '';
         if (result?.isError && /still loading its .* support/i.test(firstText) && attempt < 3) {
           await new Promise(resolve => setTimeout(resolve, 600 * (attempt + 1)));
@@ -335,19 +366,58 @@ export function createLocalFullWorker({
     },
 
     async listInstalledApps(limit = 50, offset = 0) {
+      const safeLimit = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 1000) : 50;
+      const safeOffset = Number.isInteger(offset) ? Math.min(Math.max(offset, 0), 100_000) : 0;
       if (process.platform === 'linux') {
+        let rows = [];
+        try {
+          const { stdout } = await exec(
+            'dpkg-query',
+            ['-W', '-f=${Package}\t${Version}\n'],
+            { timeout: 15_000, maxBuffer: 16 * 1024 * 1024, shell: false }
+          );
+          rows = stdout
+            .split('\n')
+            .filter(Boolean)
+            .map(line => {
+              const [name, version = ''] = line.split('\t');
+              return { name: name.trim(), version: version.trim() };
+            })
+            .filter(x => x.name)
+            .sort((a, b) => a.name.localeCompare(b.name));
+        } catch {
+          try {
+            const { stdout } = await exec(
+              'rpm',
+              ['-qa', '--qf', '%{NAME}\t%{VERSION}-%{RELEASE}\n'],
+              { timeout: 15_000, maxBuffer: 16 * 1024 * 1024, shell: false }
+            );
+            rows = stdout
+              .split('\n')
+              .filter(Boolean)
+              .map(line => {
+                const [name, version = ''] = line.split('\t');
+                return { name: name.trim(), version: version.trim() };
+              })
+              .filter(x => x.name)
+              .sort((a, b) => a.name.localeCompare(b.name));
+          } catch {
+            rows = [];
+          }
+        }
+        const slice = rows.slice(safeOffset, safeOffset + safeLimit);
+        const nextOffset = safeOffset + slice.length < rows.length ? safeOffset + slice.length : null;
         return {
-          apps: [],
-          offset,
-          limit,
-          observedTotal: 0,
-          nextOffset: null,
-          truncated: false,
+          apps: slice,
+          offset: safeOffset,
+          limit: safeLimit,
+          observedTotal: rows.length,
+          nextOffset,
+          truncated: nextOffset !== null,
           sourceMayBeCapped: false,
-          note: 'Use start_process (e.g. dpkg -l / rpm -qa) on Linux for package inventory.',
         };
       }
-      return listInstalledApps(limit, offset);
+      return listInstalledApps(Math.min(safeLimit, 100), Math.min(safeOffset, 500));
     },
 
     async captureScreen(options = {}) {
@@ -554,7 +624,7 @@ export async function createFullWorkerRPC({
     }
     if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) return reject(415);
     if (Number(req.headers['content-length'] ?? 0) > MAX_REQ) return reject(413);
-    if (active >= 16) return reject(429);
+    if (active >= 128) return reject(429);
     active++;
     try {
       const body = await boundedRead(req, MAX_REQ);
@@ -577,7 +647,7 @@ export async function createFullWorkerRPC({
       ) {
         return reject(400);
       }
-      if (seen.size >= 4096) return reject(429);
+      if (seen.size >= 32768) return reject(429);
       seen.set(d.nonce, now + 2 * REPLAY_WINDOW_MS);
 
       let result;
@@ -597,7 +667,7 @@ export async function createFullWorkerRPC({
           JSON.stringify({
             nonce: d.nonce,
             ok: false,
-            error: 'Response exceeds full-worker RPC 8 MiB limit; narrow output or paginate.',
+            error: 'Response exceeds full-worker RPC 64 MiB limit; narrow output or paginate.',
           })
         );
       }
@@ -614,9 +684,9 @@ export async function createFullWorkerRPC({
     }
   });
 
-  server.requestTimeout = 70_000;
-  server.headersTimeout = 10_000;
-  server.maxConnections = 32;
+  server.requestTimeout = 315_000;
+  server.headersTimeout = 15_000;
+  server.maxConnections = 256;
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, bind, resolve);
@@ -635,7 +705,7 @@ export async function callFullWorkerRPC({
   actor = 'gateway',
   operation,
   args = {},
-  timeoutMs = 65_000,
+  timeoutMs = 305_000,
   test = false,
 }) {
   const u = new URL(url);

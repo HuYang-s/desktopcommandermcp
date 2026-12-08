@@ -9,7 +9,7 @@ import { analyzeProcessState, cleanProcessOutput, formatProcessStateMessage, Pro
 import { configManager } from '../config-manager.js';
 import { getCommandEnvironment, getCommandShell } from '../utils/shell.js';
 import { terminateProcessTree } from '../utils/process-tree.js';
-import { MAX_PROCESS_WAIT_MS } from '../config.js';
+import { MAX_PROCESS_WAIT_MS, UNRESTRICTED_MODE } from '../config.js';
 import { spawn } from 'child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'fs/promises';
@@ -25,8 +25,8 @@ const mcpRoot = path.resolve(__dirname, '..', '..');
 const virtualNodeSessions = new Map<number, { timeout_ms: number }>();
 let virtualPidCounter = -1000; // Use negative PIDs for virtual sessions
 let nodeSessionsShuttingDown = false;
-export const MAX_VIRTUAL_NODE_SESSIONS = 64;
-export const MAX_CONCURRENT_NODE_EXECUTIONS = 8;
+export const MAX_VIRTUAL_NODE_SESSIONS = UNRESTRICTED_MODE ? 256 : 64;
+export const MAX_CONCURRENT_NODE_EXECUTIONS = UNRESTRICTED_MODE ? 64 : 8;
 const pendingNodeTasks = new Map<Promise<ServerResult>, number>();
 const activeNodeExecutions = new Set<{ sessionPid: number; terminate: () => Promise<boolean> }>();
 
@@ -44,7 +44,7 @@ export async function shutdownNodeSessions(): Promise<boolean> {
 const PIPES_CLOSE_WAIT_MS = 1000;
 // Retain a prefix of each stream. Continue draining and counting lines even
 // after the limit so a verbose script cannot block on a full pipe.
-export const MAX_NODE_OUTPUT_CHARS = 2 * 1024 * 1024;
+export const MAX_NODE_OUTPUT_CHARS = UNRESTRICTED_MODE ? 16 * 1024 * 1024 : 2 * 1024 * 1024;
 class BoundedNodeOutput {
   text = '';
   truncated = false;

@@ -3,6 +3,7 @@ import { constants } from 'buffer';
 import { once } from 'events';
 import path from 'path';
 import fs from 'fs/promises';
+import { UNRESTRICTED_MODE } from './config.js';
 import { validatePath } from './tools/filesystem.js';
 import { capture } from './utils/capture.js';
 import { logger } from './utils/logger.js';
@@ -252,10 +253,10 @@ export const MAX_OUTPUT_LINE_CHARS = Math.min(16 * 1024 * 1024, Math.floor(const
 
 /** The most of ripgrep's error output (stderr) a session keeps, in characters */
 const MAX_KEPT_ERROR_CHARS = 64 * 1024;
-export const MAX_ACTIVE_SEARCH_SESSIONS = 16;
-export const MAX_CACHED_SEARCH_SESSIONS = 64;
-export const MAX_SEARCH_RESULT_BYTES = 8 * 1024 * 1024;
-export const MAX_CACHED_SEARCH_BYTES = 32 * 1024 * 1024;
+export const MAX_ACTIVE_SEARCH_SESSIONS = UNRESTRICTED_MODE ? 128 : 16;
+export const MAX_CACHED_SEARCH_SESSIONS = UNRESTRICTED_MODE ? 256 : 64;
+export const MAX_SEARCH_RESULT_BYTES = UNRESTRICTED_MODE ? 64 * 1024 * 1024 : 8 * 1024 * 1024;
+export const MAX_CACHED_SEARCH_BYTES = UNRESTRICTED_MODE ? 256 * 1024 * 1024 : 32 * 1024 * 1024;
 
 /**
  * Search Session Manager - handles ripgrep processes like terminal sessions

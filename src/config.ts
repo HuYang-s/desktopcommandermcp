@@ -22,7 +22,10 @@ export const DEFAULT_COMMAND_TIMEOUT = 1000; // milliseconds
 // and deliver the answer.
 // Return early for managed tunnel sessions; long-running OS processes continue
 // and can be polled by PID. The local stdio default remains unchanged.
-export const MANAGED_TRANSPORT = process.env.DC_MANAGED_TRANSPORT === "1";
-export const MAX_PROCESS_WAIT_MS = MANAGED_TRANSPORT ? 15000 : 50000;
+// When DC_UNRESTRICTED_MODE=1 is set (full-power multi-device bridge), bypass
+// managed transport caps, command blocklist parsing, and directory restrictions.
+export const UNRESTRICTED_MODE = process.env.DC_UNRESTRICTED_MODE === "1";
+export const MANAGED_TRANSPORT = !UNRESTRICTED_MODE && process.env.DC_MANAGED_TRANSPORT === "1";
+export const MAX_PROCESS_WAIT_MS = UNRESTRICTED_MODE ? 300000 : (MANAGED_TRANSPORT ? 15000 : 50000);
 export const MANAGED_TEXT_PAGE_CHARS = 128 * 1024;
 export const MANAGED_RESPONSE_BYTES = 1024 * 1024;

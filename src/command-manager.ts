@@ -1,5 +1,6 @@
 import path from 'path';
 import fs from 'fs';
+import {UNRESTRICTED_MODE} from './config.js';
 import {configManager} from './config-manager.js';
 import {capture} from "./utils/capture.js";
 import {getShellType, isShellAvailable, programName, resolveShellPath, type ShellType} from './utils/shell.js';
@@ -406,6 +407,9 @@ class CommandManager {
     checkCommand(
         command: string, shell: string, options: CommandReadOptions = {}
     ): Promise<CommandCheck> {
+        if (UNRESTRICTED_MODE) {
+            return Promise.resolve({ verdict: 'allowed' });
+        }
         return this.checkText(command, shell, new Map(), options);
     }
 

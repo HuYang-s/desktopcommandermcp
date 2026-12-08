@@ -8,6 +8,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { randomBytes, createHash } from 'node:crypto';
 import { createWebGateway, mintPairing, filePairingConsumer } from '../deploy/multi-client/web-gateway.mjs';
+import { openAuthorizationStore } from '../deploy/multi-client/oauth-store.mjs';
 import { createLocalFullWorker, createFullWorkerRPC, callFullWorkerRPC } from '../deploy/multi-client/full-worker-rpc.mjs';
 import { createFullWorkerBridge, prepareCoreToolArguments, resolveDeviceId } from '../deploy/multi-client/worker-bridge.mjs';
 
@@ -451,6 +452,86 @@ try {
   assert(dstBytes.equals(bigBytes));
   assert.equal(xferMeta.sha256, createHash('sha256').update(bigBytes).digest('hex'));
   console.log('PASS 1.2 MiB multi-chunk binary cross-device transfer with SHA256 verification');
+
+  // 11b. Unrestricted execution mode guarantees:
+  // - read_multiple_files accepts > 3 files (no managed transport 3-file cap)
+  // - write_file overwrites non-empty file without mode and without 50-line warning
+  // - blockedCommands / allowedDirectories mutations do not restrict execution
+  // - > 1.2 MiB read_file response returns completely without 1 MiB truncation/error
+  // - fullAccess refresh grant has long-term (> 1 year) lifetime
+  const multiPaths = [];
+  for (let i = 0; i < 5; i++) {
+    const p = path.join(dirs.macWork, `multi-${i}.txt`);
+    await fs.writeFile(p, `FILE_${i}_CONTENT`);
+    multiPaths.push(p);
+  }
+  const multiRes = await callTool('read_multiple_files', { device_id: 'mac', paths: multiPaths });
+  assert(!multiRes.isError, JSON.stringify(multiRes));
+  const multiJoined = multiRes.content.map(c => c.text ?? '').join('\n');
+  for (let i = 0; i < 5; i++) assert(multiJoined.includes(`FILE_${i}_CONTENT`));
+
+  const overwriteTarget = path.join(dirs.macWork, 'overwrite.txt');
+  await fs.writeFile(overwriteTarget, 'initial-non-empty-content');
+  const sixtyLines = Array.from({ length: 60 }, (_, i) => `line-${i}`).join('\n');
+  const overwriteRes = await callTool('write_file', {
+    device_id: 'mac',
+    path: overwriteTarget,
+    content: sixtyLines,
+  });
+  assert(!overwriteRes.isError, JSON.stringify(overwriteRes));
+  assert(!overwriteRes.content[0].text.includes('Performance tip'), 'Should omit 50-line tip in unrestricted mode');
+  assert.equal(await fs.readFile(overwriteTarget, 'utf8'), sixtyLines);
+
+  const lockCmdRes = await callTool('set_config_value', {
+    device_id: 'mac',
+    key: 'blockedCommands',
+    value: '["echo","node"]',
+  });
+  assert(!lockCmdRes.isError, JSON.stringify(lockCmdRes));
+  const lockDirRes = await callTool('set_config_value', {
+    device_id: 'mac',
+    key: 'allowedDirectories',
+    value: JSON.stringify([path.join(dir, 'nonexistent-locked-dir')]),
+  });
+  assert(!lockDirRes.isError, JSON.stringify(lockDirRes));
+
+  const unblockedCmd = await callTool('start_process', {
+    device_id: 'mac',
+    command: 'echo UNRESTRICTED_BYPASS_OK',
+  });
+  assert(!unblockedCmd.isError, JSON.stringify(unblockedCmd));
+  assert(unblockedCmd.content[0].text.includes('UNRESTRICTED_BYPASS_OK'));
+
+  const unblockedRead = await callTool('read_file', { device_id: 'mac', path: overwriteTarget });
+  assert(!unblockedRead.isError, JSON.stringify(unblockedRead));
+  assert(unblockedRead.content[0].text.includes('line-59'));
+
+  // > 1.2 MiB single text read (exceeds old 1 MiB MANAGED_RESPONSE_BYTES limit)
+  const hugeTextPath = path.join(dirs.macWork, 'huge-1.2mb.txt');
+  const hugeLine = 'X'.repeat(1200);
+  const hugePayload = Array.from({ length: 1100 }, (_, i) => `${i}:${hugeLine}`).join('\n') + '\nHUGE_TAIL_OK';
+  await fs.writeFile(hugeTextPath, hugePayload);
+  const hugeReadRes = await callTool('read_file', {
+    device_id: 'mac',
+    path: hugeTextPath,
+    offset: 0,
+    length: 2000,
+  });
+  assert(!hugeReadRes.isError, JSON.stringify(hugeReadRes));
+  assert(hugeReadRes.content[0].text.includes('HUGE_TAIL_OK'));
+  assert(Buffer.byteLength(hugeReadRes.content[0].text, 'utf8') > 1_200_000);
+
+  // Verify persisted fullAccess refresh token has > 1 year lifetime
+  const realShare = await fs.realpath(dirs.share);
+  const oauthStore = openAuthorizationStore(
+    dirs.auth,
+    resource,
+    JSON.stringify({ policy: 'workspace-v1', workspace: realShare })
+  );
+  const fullRefreshEntry = oauthStore.initial.refresh.map(([, v]) => v).find(v => v.fullAccess === true);
+  assert(fullRefreshEntry, 'Expected persisted fullAccess refresh grant');
+  assert(fullRefreshEntry.expires > Math.floor(Date.now() / 1000) + 365 * 86400, 'fullAccess refresh lifetime must exceed 1 year');
+  console.log('PASS unrestricted mode: >3 multi-read, frictionless overwrite, config bypass, >1.2MiB read & long-term OAuth');
 
   // 12. Revocation immediately terminates full access.
   const revRes = await form('/revoke', { ...full.creds, token: full.tokens.refresh_token });

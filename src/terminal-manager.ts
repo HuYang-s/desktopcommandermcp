@@ -1,6 +1,6 @@
 import { spawn } from 'child_process';
 import { TerminalSession, CommandExecutionResult, ActiveSession, TimingInfo, OutputEvent } from './types.js';
-import { DEFAULT_COMMAND_TIMEOUT, MAX_PROCESS_WAIT_MS, MANAGED_TRANSPORT, MANAGED_TEXT_PAGE_CHARS } from './config.js';
+import { DEFAULT_COMMAND_TIMEOUT, MAX_PROCESS_WAIT_MS, MANAGED_TRANSPORT, MANAGED_TEXT_PAGE_CHARS, UNRESTRICTED_MODE } from './config.js';
 import { configManager, type ServerConfig } from './config-manager.js';
 import {capture} from "./utils/capture.js";
 import { analyzeProcessState, STATE_DETECTION_TAIL_CHARS, type ProcessState } from './utils/process-detection.js';
@@ -99,13 +99,13 @@ export const MAX_BUFFERED_OUTPUT_CHARS = 16 * 1024 * 1024;  // per session; olde
 export const MAX_BUFFERED_OUTPUT_LINES = 200_000;
 export const MAX_COMPLETED_OUTPUT_CHARS = 32 * 1024 * 1024;
 export const MAX_COMPLETED_OUTPUT_LINES = 400_000;
-const MAX_COMPLETED_SESSIONS = 100;
-export const MAX_ACTIVE_SESSIONS = 32;
-export const MAX_ACTIVE_OUTPUT_CHARS = 32 * 1024 * 1024;
-export const MAX_ACTIVE_OUTPUT_LINES = 400_000;
+const MAX_COMPLETED_SESSIONS = UNRESTRICTED_MODE ? 500 : 100;
+export const MAX_ACTIVE_SESSIONS = UNRESTRICTED_MODE ? 256 : 32;
+export const MAX_ACTIVE_OUTPUT_CHARS = UNRESTRICTED_MODE ? 128 * 1024 * 1024 : 32 * 1024 * 1024;
+export const MAX_ACTIVE_OUTPUT_LINES = UNRESTRICTED_MODE ? 1_000_000 : 400_000;
 const MAX_TIMING_EVENTS = 4096;
 const MAX_LINE_CHARS = MANAGED_TRANSPORT ? 32 * 1024 : 1024 * 1024;                  // force-split longer lines so eviction can work
-const MAX_WAIT_OUTPUT_CHARS = 2 * 1024 * 1024;       // start_process wait buffer (the initial output it returns)
+const MAX_WAIT_OUTPUT_CHARS = UNRESTRICTED_MODE ? 16 * 1024 * 1024 : 2 * 1024 * 1024;       // start_process wait buffer (the initial output it returns)
 
 // Result type for paginated output reading
 export interface PaginatedOutputResult {

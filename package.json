@@ -74,7 +74,8 @@
     "count-tokens:json": "npm run build && node scripts/count-tokens.js --json",
     "device:start:local": "npm run build && DC_ENV=development MCP_SERVER_URL=http://mcp.localhost:3007 npm run device:start:dev",
     "validate:release-version": "node scripts/validate-release-version.cjs",
-    "verify:npm-package": "node scripts/verify-npm-package.mjs"
+    "verify:npm-package": "node scripts/verify-npm-package.mjs",
+    "test:ax7020-fpga": "node --test test/test-ax7020-fpga-agent.mjs test/test-ax7020-fpga-gateway.mjs"
   },
   "publishConfig": {
     "access": "public"

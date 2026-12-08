@@ -340,7 +340,7 @@ function buildEnhancedTools(devices, defaultDevice) {
   return [
     {
       name: 'list_connected_devices',
-      description: 'List all configured devices (Mac, Windows, Linux), their live reachability, platform, hostname, and default device.',
+      description: 'List configured Mac, Windows and Linux compute devices plus the separately scoped AX7020 FPGA hardware agent, with live reachability and default compute device.',
       inputSchema: { type: 'object', properties: {} },
       annotations: { readOnlyHint: true },
     },
@@ -465,6 +465,7 @@ export async function createFullWorkerBridge({
   maxTransferBytes = DEFAULT_MAX_TRANSFER_BYTES,
   port = 0,
   audit = () => {},
+  fpgaAgent = null,
 } = {}) {
   const ownsLocalWorker = !localWorker;
   const worker = localWorker ?? createLocalFullWorker();
@@ -523,8 +524,9 @@ export async function createFullWorkerBridge({
       ? defaultDevice.toLowerCase()
       : localDeviceId;
 
-  const enhancedTools = buildEnhancedTools(availableDevices, resolvedDefaultDevice);
+  const enhancedTools = [...buildEnhancedTools(availableDevices, resolvedDefaultDevice), ...(fpgaAgent?.tools ?? [])];
   const enhancedNames = new Set(enhancedTools.map(t => t.name));
+  const fpgaToolNames = new Set((fpgaAgent?.tools ?? []).map(t => t.name));
 
   let cachedCoreTools = null;
   async function getNormalizedCoreTools() {
@@ -608,7 +610,7 @@ export async function createFullWorkerBridge({
     });
   }
 
-  async function handleEnhancedTool(name, rawArgs, actor) {
+  async function handleEnhancedTool(name, rawArgs, actor, fpgaAccess = false) {
     const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
 
     if (name === 'list_connected_devices') {
@@ -640,7 +642,16 @@ export async function createFullWorkerBridge({
           }
         })
       );
+      if (fpgaAgent && fpgaAccess) {
+        const fpga = fpgaAgent.status();
+        results.push({ id: 'ax7020', label: 'AX7020 FPGA', online: fpga.online, default: false, platform: 'PetaLinux', hostname: 'AX7020', workerReady: fpga.online, lastSeen: fpga.last_seen });
+      }
       return textResponse({ defaultDevice: resolvedDefaultDevice, devices: results });
+    }
+
+    if (fpgaAgent?.tools?.some(tool => tool.name === name)) {
+      const result = await fpgaAgent.callTool(name, args, actor);
+      return textResponse(result);
     }
 
     if (name === 'transfer_file_between_devices') {
@@ -757,6 +768,7 @@ export async function createFullWorkerBridge({
       const actor = typeof req.headers['x-dc-oauth-client'] === 'string'
         ? req.headers['x-dc-oauth-client']
         : 'gateway';
+      const fpgaAccess = req.headers['x-dc-fpga-access'] === '1';
 
       mcp = new Server(
         { name: 'desktop-commander-full-gateway', version: '0.3.8' },
@@ -765,7 +777,7 @@ export async function createFullWorkerBridge({
 
       mcp.setRequestHandler(ListToolsRequestSchema, async () => {
         const core = await getNormalizedCoreTools();
-        return { tools: [...core, ...enhancedTools] };
+        return { tools: [...core, ...enhancedTools.filter(tool => fpgaAccess || !fpgaToolNames.has(tool.name))] };
       });
 
       mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
@@ -773,7 +785,8 @@ export async function createFullWorkerBridge({
         const rawArgs = params?.arguments ?? {};
         try {
           if (enhancedNames.has(name)) {
-            return await handleEnhancedTool(name, rawArgs, actor);
+            if (fpgaToolNames.has(name) && !fpgaAccess) return errorResponse('fpga_access_required', 'This OAuth grant does not include AX7020 FPGA hardware access. Reauthorize and explicitly enable the FPGA permission.');
+            return await handleEnhancedTool(name, rawArgs, actor, fpgaAccess);
           }
 
           const coreTools = await getNormalizedCoreTools();

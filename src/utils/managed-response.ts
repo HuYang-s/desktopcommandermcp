@@ -1,11 +1,13 @@
 import type { ServerResult } from '../types.js';
+import { classifyOperationFailure } from './operation-diagnostic.js';
 import { MANAGED_RESPONSE_BYTES, MANAGED_TEXT_PAGE_CHARS } from '../config.js';
 
 export function limitManagedResponse(name: string, result: ServerResult, limit = MANAGED_RESPONSE_BYTES): ServerResult {
   if (Buffer.byteLength(JSON.stringify(result), 'utf8') <= limit) return result;
   const readOnly = new Set(['read_file', 'read_multiple_files', 'list_directory', 'get_more_search_results', 'get_file_info', 'get_recent_tool_calls', 'list_processes', 'list_searches', 'list_sessions', 'get_config', 'get_usage_stats']);
   if (readOnly.has(name)) {
-    return { isError: true, content: [{ type: 'text', text: 'Response exceeds the managed transport byte budget. No complete result was returned. Narrow the read range, select fewer files/pages/results, or extract the required portion locally.' }] };
+    const message = 'Response exceeds the managed transport byte budget. No complete result was returned. Narrow the read range, select fewer files/pages/results, or extract the required portion locally.';
+    return { isError: true, content: [{ type: 'text', text: message }], _meta: { 'desktop-commander/operation-diagnostic': classifyOperationFailure(message) } };
   }
   // Never report a successfully executed mutation as a failed operation merely
   // because its response is oversized: retries could duplicate side effects.

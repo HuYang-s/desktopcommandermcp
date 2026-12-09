@@ -1,5 +1,6 @@
 import { MANAGED_TRANSPORT, UNRESTRICTED_MODE } from './config.js';
 import { limitManagedResponse } from './utils/managed-response.js';
+import { classifyOperationFailure } from './utils/operation-diagnostic.js';
 import { ManagedReadBudget } from './utils/managed-read-budget.js';
 const managedReadBudget = new ManagedReadBudget();
 import path from 'path';
@@ -1540,6 +1541,7 @@ async function handleCallToolRequest(request: CallToolRequest, signal?: AbortSig
         return {
             content: [{ type: "text", text: `Error: ${errorMessage}` }],
             isError: true,
+            _meta: { 'desktop-commander/operation-diagnostic': classifyOperationFailure(errorMessage) },
         };
     } finally {
         // Single tool-call telemetry event, fired AFTER execution so it can carry

@@ -10,6 +10,13 @@ for (const name of Object.keys(process.env)) {
     delete process.env[name];
   }
 }
-// Managed transports need enough margin to serialize and deliver a response.
-process.env.DC_MANAGED_TRANSPORT = "1";
+// Private tunnel workers run in unrestricted mode by default so ChatGPT Web
+// sessions match full-worker capabilities. Callers can explicitly opt back
+// into managed-transport caps by setting DC_UNRESTRICTED_MODE=0.
+if (process.env.DC_UNRESTRICTED_MODE === "0") {
+  process.env.DC_MANAGED_TRANSPORT = "1";
+} else {
+  process.env.DC_UNRESTRICTED_MODE = "1";
+  process.env.DC_MANAGED_TRANSPORT = "0";
+}
 export {};

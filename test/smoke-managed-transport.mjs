@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 const home=await fs.mkdtemp(path.join(os.tmpdir(),'dcm-mcp-reliability-'));
-const env={...process.env,HOME:home,USERPROFILE:home,DESKTOP_COMMANDER_DISABLE_TELEMETRY:'1'};
+const env={...process.env,HOME:home,USERPROFILE:home,DESKTOP_COMMANDER_DISABLE_TELEMETRY:'1',DC_UNRESTRICTED_MODE:'0'};
 const transport=new StdioClientTransport({command:process.execPath,args:['--import',new URL('../dist/runtime/tunnel-worker-env.js',import.meta.url).href,fileURLToPath(new URL('../dist/index.js',import.meta.url)),'--offline-startup','--managed-shutdown'],env,stderr:'pipe'});
 const client=new Client({name:'transport-regression-fixture',version:'1.0.0'});
 try {

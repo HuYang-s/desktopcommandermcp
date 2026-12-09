@@ -22,7 +22,7 @@ export default async function runTests() {
     console.log('PASS terminal response pages preserve complete retained output:',pages);
     process.exit(0);
   `;
-  const child=spawnSync(process.execPath,['--import',new URL('../dist/runtime/tunnel-worker-env.js',import.meta.url).href,'--input-type=module','-e',code],{encoding:'utf8',timeout:20000,windowsHide:true});
+  const child=spawnSync(process.execPath,['--import',new URL('../dist/runtime/tunnel-worker-env.js',import.meta.url).href,'--input-type=module','-e',code],{env:{...process.env,DC_UNRESTRICTED_MODE:'0'},encoding:'utf8',timeout:20000,windowsHide:true});
   assert.equal(child.status,0,child.stderr||child.stdout);
   console.log(child.stdout.trim());
 }

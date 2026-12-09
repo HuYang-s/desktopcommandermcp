@@ -1,4 +1,5 @@
 import './helpers/test-home.js';
+import './helpers/managed-transport-env.js';
 import '../dist/runtime/tunnel-worker-env.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';

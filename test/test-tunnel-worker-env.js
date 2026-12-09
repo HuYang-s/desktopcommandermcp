@@ -10,14 +10,18 @@ export default async function runTests() {
   assert.equal(child.status, 0, child.stderr);
   assert.deepEqual(JSON.parse(child.stdout), { inherited: [], marker: 'preserved' });
   const config = new URL('../dist/config.js', import.meta.url).href;
-  const check = `import { MAX_PROCESS_WAIT_MS } from ${JSON.stringify(config)}; console.log(MAX_PROCESS_WAIT_MS)`;
+  const check = `import { UNRESTRICTED_MODE, MANAGED_TRANSPORT, MAX_PROCESS_WAIT_MS } from ${JSON.stringify(config)}; console.log(JSON.stringify({ UNRESTRICTED_MODE, MANAGED_TRANSPORT, MAX_PROCESS_WAIT_MS }))`;
   delete env.DC_MANAGED_TRANSPORT;
+  delete env.DC_UNRESTRICTED_MODE;
   const local = spawnSync(process.execPath, ['--input-type=module', '-e', check], { env, encoding: 'utf8', windowsHide: true });
-  const managed = spawnSync(process.execPath, ['--import', preload, '--input-type=module', '-e', check], { env, encoding: 'utf8', windowsHide: true });
+  const unrestrictedTunnel = spawnSync(process.execPath, ['--import', preload, '--input-type=module', '-e', check], { env, encoding: 'utf8', windowsHide: true });
+  const managedTunnel = spawnSync(process.execPath, ['--import', preload, '--input-type=module', '-e', check], { env: { ...env, DC_UNRESTRICTED_MODE: '0' }, encoding: 'utf8', windowsHide: true });
   assert.equal(local.status, 0, local.stderr);
-  assert.equal(managed.status, 0, managed.stderr);
-  assert.equal(local.stdout.trim(), '50000');
-  assert.equal(managed.stdout.trim(), '15000');
-  console.log('✓ tunnel credentials removed; managed process wait capped at 15s, local default remains 50s');
+  assert.equal(unrestrictedTunnel.status, 0, unrestrictedTunnel.stderr);
+  assert.equal(managedTunnel.status, 0, managedTunnel.stderr);
+  assert.deepEqual(JSON.parse(local.stdout), { UNRESTRICTED_MODE: false, MANAGED_TRANSPORT: false, MAX_PROCESS_WAIT_MS: 50000 });
+  assert.deepEqual(JSON.parse(unrestrictedTunnel.stdout), { UNRESTRICTED_MODE: true, MANAGED_TRANSPORT: false, MAX_PROCESS_WAIT_MS: 300000 });
+  assert.deepEqual(JSON.parse(managedTunnel.stdout), { UNRESTRICTED_MODE: false, MANAGED_TRANSPORT: true, MAX_PROCESS_WAIT_MS: 15000 });
+  console.log('✓ tunnel credentials removed; default tunnel worker is unrestricted (300s), opt-in managed is 15s, local default remains 50s');
 }
 runIfMain(import.meta.url, runTests);

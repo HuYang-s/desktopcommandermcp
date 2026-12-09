@@ -32,7 +32,18 @@ fn main() {
 
     println!("cargo:rerun-if-changed={}", package_path.display());
     println!("cargo:rerun-if-changed={}", repository_root.join("src/version.ts").display());
-    println!("cargo:rerun-if-changed={}", repository_root.join(".git/HEAD").display());
+    let git_dir = repository_root.join(".git");
+    let head_path = git_dir.join("HEAD");
+    println!("cargo:rerun-if-changed={}", head_path.display());
+    if let Ok(head_contents) = std::fs::read_to_string(&head_path) {
+        if let Some(ref_rel) = head_contents.trim().strip_prefix("ref: ") {
+            println!("cargo:rerun-if-changed={}", git_dir.join(ref_rel).display());
+        }
+    }
+    let packed_refs = git_dir.join("packed-refs");
+    if packed_refs.exists() {
+        println!("cargo:rerun-if-changed={}", packed_refs.display());
+    }
     // Keep Tauri's resource/config generation in addition to our release metadata.
     tauri_build::build();
 }
